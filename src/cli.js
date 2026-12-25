@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { constants } from 'node:os'
 import { basename, dirname, resolve } from 'node:path'
 import * as registryStore from './registry.js'
 import { expandPath } from './registry.js'
@@ -17,7 +18,7 @@ import {
   up
 } from './supervisor.js'
 import { worktreeInfo } from './git.js'
-import { listenerOn, probePort } from './probe.js'
+import { descendantsOf, isAlive, listenerOn, probePort } from './probe.js'
 import { agentContext, readAgentFile } from './agents.js'
 import { inspectLink, linkRuleFiles } from './adapters/link.js'
 import { syncAll, syncGlobal, unsyncProject } from './sync.js'
@@ -861,6 +862,26 @@ async function cmdDevice([action, wanted], flags) {
 // ---------------------------------------------------------------- Warteschlange
 
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }
+
+/** Ein Skript reicht das Signal nicht weiter: Ohne den ganzen Baum rechnete der Lauf weiter, obwohl sein Platz frei ist. */
+async function stopTree(pid, signal) {
+  const all = [pid, ...(await descendantsOf(pid).catch(() => []))]
+  const send = (sig) => {
+    for (const target of all) {
+      try {
+        process.kill(target, sig)
+      } catch {
+        /* schon weg */
+      }
+    }
+  }
+  send(signal)
+  const deadline = Date.now() + 10_000
+  while (all.some(isAlive)) {
+    if (Date.now() > deadline) return send('SIGKILL')
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
 const waitText = ({ position, running }) =>
   `Platz ${position} in der Schlange${running.length ? `, gerade läuft: ${running[0].label}` : ''}`
 
@@ -925,11 +946,13 @@ async function cmdRun(_positionals, flags, command) {
   if (!command?.length) throw new Error('devhub run [--name Text] -- <befehl>')
   const abort = new AbortController()
   let child
+  let stopping = null
   for (const signal of Object.keys(SIGNALS)) {
     process.on(signal, () => {
       if (!child) return abort.abort(signal)
       // Strg-C im Terminal erreicht den Befehl schon selbst; ein zweites hieße „sofort abbrechen“.
-      if (signal !== 'SIGINT' || !process.stdin.isTTY) child.kill(signal)
+      const terminal = [process.stdin, process.stdout, process.stderr].some((s) => s.isTTY)
+      if (signal !== 'SIGINT' || !terminal) stopping = stopTree(child.pid, signal)
     })
   }
 
@@ -959,13 +982,14 @@ async function cmdRun(_positionals, flags, command) {
       if (abort.signal.aborted) return resolve(128 + SIGNALS[abort.signal.reason])
       child = spawn(command[0], command.slice(1), { stdio: 'inherit', env: { ...process.env, HEAVY_SLOT_HELD: '1' } })
       child.once('error', (err) => {
-        if (err.code !== 'ENOENT') return reject(err)
-        console.error(`devhub: ${command[0]} nicht gefunden`)
-        resolve(127)
+        if (err.code !== 'ENOENT' && err.code !== 'EACCES') return reject(err)
+        console.error(`devhub: ${command[0]} ${err.code === 'ENOENT' ? 'nicht gefunden' : 'ist nicht ausführbar'}`)
+        resolve(err.code === 'ENOENT' ? 127 : 126)
       })
       child.once('spawn', () => slot?.attach(child.pid).catch(() => {}))
-      child.once('exit', (code, signal) => resolve(code ?? 128 + (SIGNALS[signal] ?? 9)))
+      child.once('exit', (code, signal) => resolve(code ?? 128 + (constants.signals[signal] ?? 9)))
     })
+    await stopping
   } finally {
     slot?.release()
   }

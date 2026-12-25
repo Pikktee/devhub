@@ -175,56 +175,83 @@ async function upUnlocked(name, { profile = 'default', registry = registryStore.
 
   const ownedPid = (procName) => recorded?.processes?.find((p) => p.name === procName)
 
-  for (const spec of startOrder(specs)) {
-    const previous = ownedPid(spec.name)
-    const busy = await probePort(spec.port)
+  const record = (processes) => {
+    if (!processes.length) return stateStore.drop(name, profile)
+    stateStore.put(name, profile, {
+      project: name,
+      profile,
+      slot,
+      path: project.path,
+      startedAt: recorded?.startedAt && kept.length ? recorded.startedAt : new Date().toISOString(),
+      processes
+    })
+  }
+  // Schon vor der Bereitschaft vermerken: Endet der Hub währenddessen, kennte sonst niemand den Server.
+  const sofar = () => [...(recorded?.processes ?? []).filter((p) => !started.some((s) => s.name === p.name)), ...started]
 
-    if (busy) {
-      if (previous && (previous.runner === 'compose' || isAlive(previous.pid))) {
-        kept.push({ ...spec, ...previous })
+  try {
+    for (const spec of startOrder(specs)) {
+      const previous = ownedPid(spec.name)
+      const busy = await probePort(spec.port)
+
+      if (busy) {
+        if (previous && (previous.runner === 'compose' || isAlive(previous.pid))) {
+          kept.push({ ...spec, ...previous })
+          continue
+        }
+        const listener = await listenerOn(spec.port)
+        throw new Error(
+          `Port ${spec.port} (${name}/${spec.name}) ist belegt von ${listener?.command ?? 'unbekannt'}` +
+            `${listener?.pid ? ` (PID ${listener.pid})` : ''} - der Hub startet nichts auf einer fremden Nummer`
+        )
+      }
+
+      const cwd = resolve(project.path, spec.cwd ?? '.')
+      if (!existsSync(cwd)) throw new Error(`Arbeitsverzeichnis ${cwd} existiert nicht`)
+      const logFile = logFileFor(name, profile, spec.name)
+      const vars = varsFor({ project, profile, spec, port: spec.port, registry, slot })
+
+      if (spec.runner === 'compose') {
+        if (!(await dockerAvailable())) throw new Error('Docker antwortet nicht - Docker Desktop starten')
+        await composeUp({ cwd, file: spec.composeFile, port: spec.port, logFile, env: spec.env })
+        started.push({ name: spec.name, role: spec.role, port: spec.port, runner: 'compose', cwd, logFile, url: spec.url })
+        record(sofar())
         continue
       }
-      const listener = await listenerOn(spec.port)
-      throw new Error(
-        `Port ${spec.port} (${name}/${spec.name}) ist belegt von ${listener?.command ?? 'unbekannt'}` +
-          `${listener?.pid ? ` (PID ${listener.pid})` : ''} - der Hub startet nichts auf einer fremden Nummer`
-      )
+
+      const effective =
+        spec.runner === 'static'
+          ? {
+              ...spec,
+              cmd: [process.execPath, join(repoRoot, 'bin', 'static-serve.js'), resolve(project.path, spec.dir ?? '.'), '{port}']
+            }
+          : spec
+
+      const proc = startProcess({ spec: effective, cwd, port: spec.port, vars, logFile })
+      started.push({
+        name: spec.name,
+        role: spec.role,
+        port: spec.port,
+        runner: spec.runner,
+        pid: proc.pid,
+        pgid: proc.pgid,
+        started: await startTimeOf(proc.pid),
+        cwd,
+        logFile,
+        url: spec.url,
+        cmd: proc.cmd
+      })
+      record(sofar())
     }
-
-    const cwd = resolve(project.path, spec.cwd ?? '.')
-    if (!existsSync(cwd)) throw new Error(`Arbeitsverzeichnis ${cwd} existiert nicht`)
-    const logFile = logFileFor(name, profile, spec.name)
-    const vars = varsFor({ project, profile, spec, port: spec.port, registry, slot })
-
-    if (spec.runner === 'compose') {
-      if (!(await dockerAvailable())) throw new Error('Docker antwortet nicht - Docker Desktop starten')
-      await composeUp({ cwd, file: spec.composeFile, port: spec.port, logFile, env: spec.env })
-      started.push({ name: spec.name, role: spec.role, port: spec.port, runner: 'compose', cwd, logFile, url: spec.url })
-      continue
+  } catch (err) {
+    // Scheitert die zweite Rolle, liefe die erste sonst herrenlos weiter.
+    for (const proc of started) {
+      if (proc.runner === 'compose') await composeDown({ cwd: proc.cwd, file: specs.find((s) => s.name === proc.name)?.composeFile, logFile: proc.logFile })
+      else await stopGroup(proc.pgid)
     }
-
-    const effective =
-      spec.runner === 'static'
-        ? {
-            ...spec,
-            cmd: [process.execPath, join(repoRoot, 'bin', 'static-serve.js'), resolve(project.path, spec.dir ?? '.'), '{port}']
-          }
-        : spec
-
-    const proc = startProcess({ spec: effective, cwd, port: spec.port, vars, logFile })
-    started.push({
-      name: spec.name,
-      role: spec.role,
-      port: spec.port,
-      runner: spec.runner,
-      pid: proc.pid,
-      pgid: proc.pgid,
-      started: await startTimeOf(proc.pid),
-      cwd,
-      logFile,
-      url: spec.url,
-      cmd: proc.cmd
-    })
+    if (recorded) stateStore.put(name, profile, recorded)
+    else stateStore.drop(name, profile)
+    throw err
   }
 
   const networkHost = networkHostFor(registry.settings)
@@ -271,18 +298,7 @@ async function upUnlocked(name, { profile = 'default', registry = registryStore.
   }
 
   const processes = [...kept, ...started.filter((p) => p.ready !== false)]
-  if (processes.length) {
-    stateStore.put(name, profile, {
-      project: name,
-      profile,
-      slot,
-      path: project.path,
-      startedAt: recorded?.startedAt && kept.length ? recorded.startedAt : new Date().toISOString(),
-      processes
-    })
-  } else {
-    stateStore.drop(name, profile)
-  }
+  record(processes)
 
   return {
     ok: warnings.length === 0,
@@ -342,6 +358,15 @@ function hostOf(url) {
   } catch {
     return null
   }
+}
+
+/** Was devhub nicht gestartet hat, hat keinen Vermerk. Gerade so etwas bleibt gern liegen, also den Prozess fragen. */
+export async function sinceOf({ state, startedAt, processes }) {
+  if (state === 'gestoppt') return null
+  if (startedAt) return startedAt
+  const proc = processes.find((p) => p.foreign && p.port)
+  const started = new Date((await startTimeOf(proc && (await listenerOn(proc.port))?.pid)) ?? NaN)
+  return Number.isNaN(started.getTime()) ? null : started.toISOString()
 }
 
 export async function instanceStatus(project, profile, recorded, { withMemory = false } = {}) {

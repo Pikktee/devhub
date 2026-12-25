@@ -43,8 +43,10 @@ export function substituteAll(input, vars) {
 }
 
 export function childEnv(extra = {}) {
+  // Der Platz gehört dem schweren Lauf, nicht dem Server, den er nebenbei startet.
+  const { HEAVY_SLOT_HELD: _held, ...env } = process.env
   return {
-    ...process.env,
+    ...env,
     PATH: childPath(),
     FORCE_COLOR: '0',
     BROWSER: 'none',

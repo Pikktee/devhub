@@ -8,7 +8,7 @@ struct QueueSection: View {
         if !work.running.isEmpty || !work.waiting.isEmpty {
             SectionTitle("Schwere Läufe")
             ForEach(work.running) { run in
-                WorkRow(id: run.id, title: run.title, detail: "Läuft · \(run.folder)", color: .green, help: run.cwd, work: work) {
+                WorkRow(id: run.id, title: run.title, detail: "Läuft\(run.since.map { " seit \($0.age())" } ?? "") · \(run.folder)", color: .green, help: run.cwd, work: work) {
                     Menu {
                         // Der Lauf selbst geht weiter; das ist für einen, der hängt.
                         Button("Platz freigeben") { Task { await work.perform(.free, on: run) } }
@@ -34,12 +34,31 @@ struct QueueSection: View {
 struct ServerSection: View {
     let work: WorkStore
     @State private var showsStopped = false
+    @AppStorage("serverOrder") private var order = ServerOrder.oldest
 
     var body: some View {
-        let running = work.servers.filter { !$0.isStopped }
-        let stopped = work.servers.filter(\.isStopped)
-        SectionTitle("Server")
-        if running.isEmpty { Notice("Kein Server läuft.") }
+        let running = order.sort(work.servers.filter(work.isActive))
+        let stopped = ServerOrder.name.sort(work.servers.filter { !work.isActive($0) })
+        HStack(alignment: .firstTextBaseline) {
+            SectionTitle("Server")
+            Spacer()
+            Menu(order.rawValue) {
+                Picker("Sortierung", selection: $order) {
+                    ForEach(ServerOrder.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                .pickerStyle(.inline)
+            }
+            .menuStyle(.borderlessButton)
+            .font(.caption)
+            .fixedSize()
+            .padding(.trailing, 14)
+            .accessibilityLabel("Sortierung: \(order.rawValue)")
+        }
+        if let problem = work.problem {
+            Notice(problem)
+        } else if running.isEmpty {
+            Notice("Kein Server läuft.")
+        }
         ForEach(running) { ServerRow(server: $0, work: work) }
         if !stopped.isEmpty {
             Button {
@@ -52,6 +71,7 @@ struct ServerSection: View {
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            .accessibilityValue(showsStopped ? "aufgeklappt" : "zugeklappt")
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             if showsStopped {
@@ -79,6 +99,7 @@ private struct ServerRow: View {
                     IconButton("stop", "\(server.title) stoppen") { await work.perform(.down, on: server) }
                 }
             }
+            LogMenu(server: server)
         }
     }
 
@@ -88,12 +109,39 @@ private struct ServerRow: View {
         case "teilweise": "Läuft teilweise"
         default: "Gestoppt"
         }
-        return server.foreign ? "\(text), nicht von devhub gestartet" : text
+        let since = server.since.map { " seit \($0.age())" } ?? ""
+        return server.foreign ? "\(text)\(since), nicht von devhub gestartet" : text + since
     }
 
     private var color: Color {
         if server.isStopped { return .secondary.opacity(0.35) }
         return server.foreign || server.state == "teilweise" ? .yellow : .green
+    }
+}
+
+private struct LogMenu: View {
+    let server: Server
+
+    var body: some View {
+        // Fremde Server schreiben woandershin, und ein nie gestarteter hat noch kein Log.
+        let logs = server.foreign ? [] : server.logs.filter { FileManager.default.fileExists(atPath: $0.file.path) }
+        if logs.count == 1 {
+            IconButton("doc.text", "Log von \(server.title) öffnen") { open(logs[0]) }
+        } else if !logs.isEmpty {
+            Menu {
+                ForEach(logs, id: \.name) { log in Button("Log öffnen: \(log.name)") { open(log) } }
+            } label: {
+                Image(systemName: "doc.text").accessibilityLabel("Logs von \(server.title)")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Log öffnen")
+        }
+    }
+
+    private func open(_ log: Server.Log) {
+        NSWorkspace.shared.open(log.file)
     }
 }
 
@@ -111,20 +159,20 @@ private struct WorkRow<Actions: View>: View {
             HStack(spacing: 10) {
                 Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).lineLimit(1).truncationMode(.middle)
+                    Text(title).lineLimit(2)
                     Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .help(help)
                 Spacer(minLength: 8)
                 if work.busy.contains(id) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).accessibilityLabel("\(title) wird geschaltet")
                 } else {
                     HStack(spacing: 10) { actions }
                 }
             }
             if let message = work.messages[id] {
                 HStack(alignment: .top) {
-                    Text(message).font(.caption).lineLimit(6).fixedSize(horizontal: false, vertical: true)
+                    Text(message).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("OK") { work.dismiss(id) }.controlSize(.small)
                 }
@@ -137,7 +185,7 @@ private struct WorkRow<Actions: View>: View {
     }
 }
 
-private struct IconButton: View {
+struct IconButton: View {
     let symbol: String
     let label: String
     let action: () async -> Void

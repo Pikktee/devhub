@@ -17,6 +17,8 @@ codesign --force --sign - "$work/devhub.app"
 
 # Erst ersetzen, wenn der Bau steht: Ein Tippfehler soll nicht die laufende App kosten.
 pkill -x devhub-menu || true
+# `open` träfe sonst die alte App im Sterben, und danach liefe keine.
+for _ in $(seq 50); do pgrep -x devhub-menu >/dev/null || break; sleep 0.1; done
 mkdir -p "$(dirname "$app")"
 rm -rf "$app"
 mv "$work/devhub.app" "$app"

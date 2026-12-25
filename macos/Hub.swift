@@ -31,6 +31,10 @@ struct Server: Identifiable, Equatable {
     let url: URL?
     /// Nicht von devhub gestartet. Der Hub beendet nur, was ihm gehört, also gibt es hier keine Knöpfe.
     let foreign: Bool
+    let since: Date?
+    let logs: [Log]
+
+    struct Log: Equatable { let name: String; let file: URL }
 
     var id: String { "\(project)#\(profile)" }
     var isStopped: Bool { state == "gestoppt" }
@@ -41,6 +45,9 @@ struct Run: Decodable, Identifiable, Equatable {
     let id: String
     let label: String
     let cwd: String
+    let startedAt: String?
+
+    var since: Date? { startedAt.flatMap(Date.init(hubTime:)) }
 
     /// Der Hub hängt oft den ganzen Pfad an den Namen; hier steht der Ordner in der zweiten Zeile.
     var title: String { label.replacing(" in \(cwd)", with: "") }
@@ -51,9 +58,10 @@ struct Overview: Decodable {
     struct Queue: Decodable { let running: [Run]; let waiting: [Run] }
     struct Project: Decodable {
         struct Profile: Decodable {
-            struct Process: Decodable { let url: String?; let role: String?; let foreign: Bool? }
+            struct Process: Decodable { let name: String; let url: String?; let role: String?; let foreign: Bool?; let logFile: String? }
             let profile: String
             let state: String
+            let since: String?
             let processes: [Process]
         }
         let name: String
@@ -75,11 +83,54 @@ struct Overview: Decodable {
                     title: profile.profile == "default" ? project.title : "\(project.title) · \(profile.profile)",
                     state: profile.state,
                     url: page?.url.flatMap(URL.init(string:)),
-                    foreign: profile.processes.contains { $0.foreign == true }
+                    foreign: profile.processes.contains { $0.foreign == true },
+                    since: profile.since.flatMap(Date.init(hubTime:)),
+                    logs: profile.processes.compactMap { process in
+                        process.logFile.map { Server.Log(name: process.name, file: URL(fileURLWithPath: $0)) }
+                    }
                 )
             }
         }
     }
+}
+
+extension Date {
+    /// Der Hub schreibt Millisekunden mit, `ISO8601Format` erwartet sie sonst nicht.
+    init?(hubTime: String) {
+        guard let date = try? Date(hubTime, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) else { return nil }
+        self = date
+    }
+
+    /// „2 Tage“, „3 Std.“: So fällt auf, was vergessen wurde.
+    func age(now: Date = .now) -> String {
+        let minutes = max(0, Int(now.timeIntervalSince(self) / 60))
+        if minutes >= 2880 { return "\(minutes / 1440) Tagen" }
+        if minutes >= 1440 { return "einem Tag" }
+        if minutes >= 60 { return "\(minutes / 60) Std." }
+        return minutes == 0 ? "eben" : "\(minutes) Min."
+    }
+}
+
+enum ServerOrder: String, CaseIterable {
+    case oldest = "Älteste zuerst", newest = "Neueste zuerst", name = "Name"
+
+    /// Ohne bekannten Start ans Ende, in beiden Richtungen.
+    func sort(_ servers: [Server]) -> [Server] {
+        if self == .name { return servers.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
+        let known = servers.filter { $0.since != nil }.sorted { self == .oldest ? $0.since! < $1.since! : $0.since! > $1.since! }
+        return known + servers.filter { $0.since == nil }
+    }
+}
+
+/// Die Fernbedienung, aus `GET /api/remote`. Der Code selbst steht nur in der Antwort, die ihn erzeugt.
+struct Remote: Decodable, Equatable {
+    struct Paired: Decodable, Identifiable, Equatable { let id: String; let name: String; let pairedAt: String }
+    let enabled: Bool
+    let address: String?
+    let port: Int
+    let codeUntil: Double?
+    let devices: [Paired]
+    let code: String?
 }
 
 enum ServerAction: String { case up, down, restart }
@@ -99,10 +150,11 @@ enum HubError: LocalizedError {
 
 /// Spricht mit dem Hub auf dieser Maschine.
 struct HubClient {
-    let port: Int
+    /// Nur für Proben. Sonst gilt, was in der Registry steht, bei jeder Anfrage neu: Der Port lässt sich ändern.
+    var fixedPort: Int?
+    var port: Int { fixedPort ?? Self.registeredPort() }
 
-    /// Der Port steht in der Registry, nicht hier: Er lässt sich in den Einstellungen ändern.
-    static func fromRegistry() -> HubClient {
+    private static func registeredPort() -> Int {
         struct Registry: Decodable {
             struct Settings: Decodable { let hubPort: Int? }
             let settings: Settings?
@@ -112,7 +164,7 @@ struct HubClient {
         let registry = (try? Data(contentsOf: file)).flatMap {
             try? JSONDecoder().decode(Registry.self, from: $0)
         }
-        return HubClient(port: registry?.settings?.hubPort ?? 4000)
+        return registry?.settings?.hubPort ?? 4000
     }
 
     var overview: URL { URL(string: "http://devhub.localhost:\(port)")! }
@@ -133,19 +185,39 @@ struct HubClient {
         try JSONDecoder().decode(Overview.self, from: try await send("api/overview"))
     }
 
-    /// Starten wartet, bis der Server antwortet. Dass etwas nicht geklappt hat, steht auch bei 200 in `warnings`.
+    func queue() async throws -> Overview.Queue {
+        try JSONDecoder().decode(Overview.Queue.self, from: try await send("api/queue"))
+    }
+
+    func remote() async throws -> Remote {
+        try JSONDecoder().decode(Remote.self, from: try await send("api/remote"))
+    }
+
+    func setRemote(enabled: Bool) async throws -> Remote {
+        try JSONDecoder().decode(Remote.self, from: try await send("api/remote", body: JSONEncoder().encode(["enabled": enabled])))
+    }
+
+    func pairingCode() async throws -> Remote {
+        try JSONDecoder().decode(Remote.self, from: try await send("api/remote/code", body: Data("{}".utf8)))
+    }
+
+    func unpair(_ id: String) async throws -> Remote {
+        try JSONDecoder().decode(Remote.self, from: try await send("api/remote/devices/\(Self.segment(id))/unpair", body: Data("{}".utf8)))
+    }
+
+    /// Starten wartet, bis der Server antwortet. Wie lange, bestimmt der Hub je Prozess (bis zu 10 Minuten). Dass etwas nicht geklappt hat, steht auch bei 200 in `warnings`.
     func server(_ server: Server, _ action: ServerAction) async throws {
         struct Body: Encodable { let profile: String }
         struct Answer: Decodable { let ok: Bool?; let warnings: [String]? }
         let data = try await send(
             "api/projects/\(Self.segment(server.project))/\(action.rawValue)",
-            body: try JSONEncoder().encode(Body(profile: server.profile)), timeout: 150
+            body: try JSONEncoder().encode(Body(profile: server.profile)), timeout: 1800
         )
         let answer = try JSONDecoder().decode(Answer.self, from: data)
         if answer.ok == false {
             // Danach kommen Logzeilen, die in der Übersicht besser zu lesen sind.
             let reasons = (answer.warnings ?? []).map { warning in
-                String(warning.prefix { $0 != "\n" }).replacing(" Letzte Zeilen:", with: " Mehr im Log der Übersicht.")
+                String(warning.prefix { $0 != "\n" }).replacing(" Letzte Zeilen:", with: " Mehr steht im Log.")
             }
             throw HubError.refused(reasons.isEmpty ? "Das hat nicht geklappt." : reasons.joined(separator: "\n"))
         }
@@ -185,7 +257,7 @@ struct HubClient {
 
 @MainActor @Observable
 final class DeviceStore {
-    enum Phase { case loading, ready, noHub }
+    enum Phase: Equatable { case loading, ready, noHub, failed(String) }
 
     private(set) var phase = Phase.loading
     private(set) var android: [Device] = []
@@ -195,10 +267,11 @@ final class DeviceStore {
     private(set) var switching: Set<String> = []
     private(set) var messages: [String: String] = [:]
     private(set) var claimed: [String: Bool] = [:]
+    private var order = AnswerOrder()
 
     let client: HubClient
 
-    init(client: HubClient = .fromRegistry()) {
+    init(client: HubClient = HubClient()) {
         self.client = client
     }
 
@@ -230,15 +303,20 @@ final class DeviceStore {
     }
 
     private func refreshAndroid() async {
+        let turn = order.next()
         do {
-            android = try await client.devices(apple: false)
+            let fresh = try await client.devices(apple: false)
+            guard order.accept(turn) else { return }
+            android = fresh
             phase = .ready
         } catch is CancellationError {
             // Fenster zu, kein Befund.
         } catch let error as URLError where error.code == .cancelled {
             // Dasselbe, so meldet es URLSession.
-        } catch {
+        } catch is URLError {
             phase = .noHub
+        } catch {
+            phase = .failed(error.localizedDescription)
         }
     }
 
@@ -263,20 +341,78 @@ final class DeviceStore {
     }
 }
 
+/// Eine langsame Abfrage von vorhin soll den Stand nach einem Knopfdruck nicht wieder überschreiben.
+struct AnswerOrder {
+    private var asked = 0
+    private var shown = 0
+
+    mutating func next() -> Int {
+        asked += 1
+        return asked
+    }
+
+    mutating func accept(_ turn: Int) -> Bool {
+        guard turn > shown else { return false }
+        shown = turn
+        return true
+    }
+}
+
+/// Was das Symbol in der Menüleiste zeigt.
+enum Signal {
+    case idle, heavy, noHub
+
+    var symbol: String {
+        switch self {
+        case .idle: "server.rack"
+        case .heavy: "hourglass"
+        case .noHub: "exclamationmark.triangle"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .idle: "devhub"
+        case .heavy: "devhub, ein schwerer Lauf ist aktiv"
+        case .noHub: "devhub antwortet nicht"
+        }
+    }
+}
+
 /// Server und Warteschlange. Getrennt von den Geräten, weil diese Abfrage kein Telefon berührt.
 @MainActor @Observable
 final class WorkStore {
-    private(set) var reachable = false
+    private(set) var signal = Signal.idle
+    private(set) var problem: String?
+    private(set) var restartingHub = false
     private(set) var servers: [Server] = []
     private(set) var running: [Run] = []
     private(set) var waiting: [Run] = []
     private(set) var busy: Set<String> = []
     private(set) var messages: [String: String] = [:]
+    private var order = AnswerOrder()
 
     let client: HubClient
 
-    init(client: HubClient = .fromRegistry()) {
+    init(client: HubClient = HubClient()) {
         self.client = client
+        Task { [weak self] in
+            while let self {
+                await self.refreshSignal()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
+    }
+
+    /// Läuft auch bei geschlossenem Fenster. Die Abfrage liest nur die Schlange und berührt kein Telefon.
+    private func refreshSignal() async {
+        do {
+            signal = try await client.queue().running.isEmpty ? .idle : .heavy
+        } catch is URLError {
+            signal = .noHub
+        } catch {
+            signal = .idle
+        }
     }
 
     func watch() async {
@@ -287,19 +423,46 @@ final class WorkStore {
     }
 
     private func refresh() async {
+        let turn = order.next()
         do {
             let fresh = try await client.overviewData()
+            guard order.accept(turn) else { return }
             servers = fresh.servers
             running = fresh.queue.running
             waiting = fresh.queue.waiting
-            reachable = true
+            problem = nil
+            signal = running.isEmpty ? .idle : .heavy
         } catch is CancellationError {
             // Fenster zu, kein Befund.
         } catch let error as URLError where error.code == .cancelled {
             // Dasselbe, so meldet es URLSession.
+        } catch is URLError {
+            // Das sagt schon der Bereich darüber.
+            signal = .noHub
+            problem = nil
+            servers = []
+            running = []
+            waiting = []
         } catch {
-            reachable = false
+            problem = error.localizedDescription
         }
+    }
+
+    /// Oben steht, was läuft, was gerade schaltet und was gescheitert ist. Sonst verschwände ein Fehler in der Klappe.
+    func isActive(_ server: Server) -> Bool {
+        !server.isStopped || busy.contains(server.id) || messages[server.id] != nil
+    }
+
+    func restartHub() async {
+        guard !restartingHub else { return }
+        restartingHub = true
+        problem = await HubService.restart()
+        for _ in 0..<20 where problem == nil {
+            try? await Task.sleep(for: .milliseconds(500))
+            await refresh()
+            if signal != .noHub { break }
+        }
+        restartingHub = false
     }
 
     func perform(_ action: ServerAction, on server: Server) async {
@@ -324,5 +487,72 @@ final class WorkStore {
 
     func dismiss(_ id: String) {
         messages[id] = nil
+    }
+}
+
+/// Startet den Dienst über launchd neu. Der Hub selbst kann das nicht, wenn er hängt. Die Dev-Server laufen weiter.
+enum HubService {
+    static func restart() async -> String? {
+        let domain = "gui/\(getuid())"
+        let label = "dev.local.devhub"
+        if await launchctl("kickstart", "-k", "\(domain)/\(label)") { return nil }
+        // Nicht geladen, etwa nach einem abgebrochenen Einrichten
+        let plist = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/LaunchAgents/\(label).plist").path
+        if await launchctl("bootstrap", domain, plist) { return nil }
+        return "devhub ließ sich nicht starten. Im Terminal hilft „devhub service install“."
+    }
+
+    private static func launchctl(_ arguments: String...) async -> Bool {
+        await withCheckedContinuation { done in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            process.arguments = arguments
+            process.standardError = FileHandle.nullDevice
+            process.terminationHandler = { done.resume(returning: $0.terminationStatus == 0) }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                done.resume(returning: false)
+            }
+        }
+    }
+}
+
+@MainActor @Observable
+final class RemoteStore {
+    private(set) var remote: Remote?
+    private(set) var code: String?
+    private(set) var message: String?
+
+    let client: HubClient
+
+    init(client: HubClient = HubClient()) {
+        self.client = client
+    }
+
+    func watch() async {
+        while !Task.isCancelled {
+            await load { try await self.client.remote() }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func setEnabled(_ on: Bool) async { await load { try await self.client.setRemote(enabled: on) } }
+    func makeCode() async { await load { try await self.client.pairingCode() } }
+    func unpair(_ id: String) async { await load { try await self.client.unpair(id) } }
+
+    private func load(_ ask: () async throws -> Remote) async {
+        do {
+            let fresh = try await ask()
+            remote = fresh
+            // Benutzt oder abgelaufen: Ein alter Code auf dem Schirm führte nur in die Irre.
+            code = fresh.codeUntil == nil ? nil : fresh.code ?? code
+            message = nil
+        } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
+        } catch {
+            message = error is URLError ? "devhub antwortet nicht." : error.localizedDescription
+        }
     }
 }

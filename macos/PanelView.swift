@@ -4,17 +4,25 @@ import SwiftUI
 struct PanelView: View {
     let store: DeviceStore
     let work: WorkStore
+    @State private var remote = RemoteStore()
+    @State private var showsRemote = false
     @State private var contentHeight: CGFloat = 200
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if work.reachable { QueueSection(work: work) }
-                    SectionTitle("Testgeräte")
-                    DeviceList(store: store)
-                    // Zuletzt, weil die Liste lang werden kann
-                    if work.reachable { ServerSection(work: work) }
+                    if showsRemote {
+                        RemoteView(store: remote) { showsRemote = false }
+                    } else if store.phase == .noHub {
+                        NoHub(work: work)
+                    } else {
+                        QueueSection(work: work)
+                        SectionTitle("Testgeräte")
+                        DeviceList(store: store)
+                        // Zuletzt, weil die Liste lang werden kann
+                        ServerSection(work: work)
+                    }
                 }
                 .padding(.bottom, 8)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
@@ -23,9 +31,9 @@ struct PanelView: View {
             // Ein ScrollView hat keine eigene Höhe: so hoch wie der Inhalt, aber nie höher als der Bildschirm.
             .frame(height: min(contentHeight, 560))
             Divider()
-            PanelFooter(overview: store.client.overview)
+            PanelFooter(client: store.client, showsRemote: $showsRemote)
         }
-        .frame(width: 340)
+        .frame(width: 360)
         .task {
             async let devices: Void = store.watch()
             async let servers: Void = work.watch()
@@ -57,7 +65,9 @@ private struct DeviceList: View {
         case .loading:
             ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(14)
         case .noHub:
-            Notice("devhub antwortet nicht. Im Terminal „devhub service install“ startet es neu.")
+            EmptyView()
+        case .failed(let text):
+            Notice(text)
         case .ready:
             ForEach(store.android) { DeviceRow(device: $0, store: store) }
             ForEach(store.apple) { DeviceRow(device: $0, store: store) }
@@ -70,6 +80,19 @@ private struct DeviceList: View {
     }
 }
 
+private struct NoHub: View {
+    let work: WorkStore
+
+    var body: some View {
+        SectionTitle("devhub antwortet nicht")
+        Notice(work.problem ?? "Laufende Server sind davon nicht betroffen.")
+        Button(work.restartingHub ? "Startet neu …" : "devhub neu starten") { Task { await work.restartHub() } }
+            .disabled(work.restartingHub)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+    }
+}
+
 struct Notice: View {
     let text: String
 
@@ -79,6 +102,7 @@ struct Notice: View {
         Text(text)
             .font(.callout)
             .foregroundStyle(.secondary)
+            .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -141,7 +165,7 @@ private struct DisplaySwitch: View {
 
     var body: some View {
         if store.switching.contains(id) {
-            ProgressView().controlSize(.small)
+            ProgressView().controlSize(.small).accessibilityLabel("Display \(name) wird geschaltet")
         } else {
             HStack(spacing: 6) {
                 Text("Display").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
@@ -167,7 +191,7 @@ private struct MessageBox: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(text).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button(retry == nil ? "OK" : "Abbrechen") { store.dismiss(id) }
@@ -183,22 +207,23 @@ private struct MessageBox: View {
 }
 
 private struct PanelFooter: View {
-    let overview: URL
+    let client: HubClient
+    @Binding var showsRemote: Bool
+    @State private var loginProblem: String?
     @Environment(\.openURL) private var openURL
     @State private var startsAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
+        if let loginProblem { Notice(loginProblem) }
         HStack {
-            Button("Übersicht öffnen") { openURL(overview) }
+            Button("Übersicht öffnen") { openURL(client.overview) }
             Spacer()
             Menu {
                 Toggle("Beim Anmelden starten", isOn: Binding(
                     get: { startsAtLogin },
-                    set: { on in
-                        try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
-                        startsAtLogin = SMAppService.mainApp.status == .enabled
-                    }
+                    set: setLogin
                 ))
+                Button("Fernbedienung …") { showsRemote = true }
                 Divider()
                 Button("Beenden") { NSApp.terminate(nil) }
             } label: {
@@ -211,6 +236,20 @@ private struct PanelFooter: View {
         .menuStyle(.borderlessButton)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func setLogin(_ on: Bool) {
+        loginProblem = nil
+        do {
+            try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+        } catch {
+            loginProblem = "Der Start beim Anmelden ließ sich nicht ändern: \(error.localizedDescription)"
+        }
+        if on, SMAppService.mainApp.status == .requiresApproval {
+            loginProblem = "Bitte devhub in den Systemeinstellungen unter „Anmeldeobjekte“ erlauben."
+            SMAppService.openSystemSettingsLoginItems()
+        }
+        startsAtLogin = SMAppService.mainApp.status == .enabled
     }
 }
 

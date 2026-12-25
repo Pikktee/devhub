@@ -102,6 +102,52 @@ test('run reicht Schalter und Exit-Code durch und wartet nicht auf sich selbst',
   assert.equal(await devhub('run', '--', 'gibt-es-nicht-xyz').done, 127)
 })
 
+test('ein angehaltener Wartender hält niemanden auf', async (t) => {
+  const blocker = await acquire({ label: 'läuft', pollMs })
+  const paused = devhub('run', '--name', 'angehalten', '--', 'true')
+  t.after(() => paused.kill('SIGKILL'))
+  await until(async () => (await snapshot()).waiting[0], 'erster wartet')
+  // Hält er gerade die Sperre, gilt die erst nach 30 s als verwaist. Darum geht es hier nicht.
+  const lock = join(process.env.DEVHUB_STATE_DIR, 'queue.lock')
+  const holdsLock = () => existsSync(lock) && readFileSync(lock, 'utf8').startsWith(`${paused.pid}-`)
+  await until(async () => {
+    paused.kill('SIGSTOP')
+    await new Promise((r) => setTimeout(r, 50))
+    if (!holdsLock()) return true
+    paused.kill('SIGCONT')
+  }, 'angehalten ohne Sperre')
+  const behind = acquire({ label: 'dahinter', pollMs })
+  await until(async () => (await snapshot()).waiting.length === 2, 'zweiter wartet')
+  blocker.release()
+  const slot = await behind
+  paused.kill('SIGCONT')
+  assert.equal((await snapshot()).waiting[0].label, 'angehalten', 'er behält seinen Platz in der Schlange')
+  slot.release()
+  assert.equal(await paused.done, 0)
+})
+
+test('ein beendeter Lauf nimmt alles mit, was er gestartet hat, bevor der Platz frei wird', async () => {
+  const run = devhub('run', '--', 'sh', '-c', 'sleep 60 & echo kind=$!; wait; echo weiter')
+  const pid = Number((await until(() => run.out.match(/kind=(\d+)/), 'Enkel läuft'))[1])
+  run.kill('SIGTERM')
+  assert.equal(await run.done, 143)
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  assert.deepEqual((await snapshot()).running, [])
+})
+
+test('Exit-Codes wie in der Shell, auch bei Abstürzen', async () => {
+  assert.equal(await devhub('run', '--', 'sh', '-c', 'kill -SEGV $$').done, 139)
+  assert.equal(await devhub('run', '--', dir).done, 126)
+  assert.equal(await devhub('run', '--', 'gibt-es-nicht-xyz').done, 127)
+})
+
+test('ein Dev-Server erbt den Platz des schweren Laufs nicht', async () => {
+  const { childEnv } = await import('../src/env.js')
+  process.env.HEAVY_SLOT_HELD = '1'
+  assert.ok(!('HEAVY_SLOT_HELD' in childEnv()))
+  delete process.env.HEAVY_SLOT_HELD
+})
+
 test('hart beendetes devhub gibt den Platz erst frei, wenn der Befehl endet', async () => {
   const run = devhub('run', '--name', 'zaeh', '--', process.execPath, '-e', 'setTimeout(()=>{},60000)')
   const ticket = await until(async () => (await snapshot()).running.find((t) => t.processes.length === 2), 'Befehl läuft')

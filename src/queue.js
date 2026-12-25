@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
 import { withLock } from './registry.js'
@@ -33,19 +33,19 @@ async function locked(fn) {
 }
 
 /**
- * Startzeit je PID, gemessen mit einem einzigen `ps`. Die PID allein genügt nicht:
+ * Startzeit je PID und ob er angehalten ist (Strg-Z), gemessen mit einem einzigen `ps`. Die PID allein genügt nicht:
  * macOS vergibt sie neu, und ein fremder Prozess hielte den Platz für immer.
  */
 function startTimes(pids) {
   return new Promise((resolve) => {
     const env = { ...process.env, LC_ALL: 'C', TZ: 'UTC' }
-    execFile('/bin/ps', ['-o', 'pid=,stat=,lstart=', '-p', pids.join(',')], { env }, (err, stdout) => {
+    execFile('/bin/ps', ['-o', 'pid=,stat=,lstart=', '-p', pids.join(',')], { env, timeout: 5000 }, (err, stdout) => {
       // Exit 1 ohne Ausgabe heißt „keiner lebt“. Alles andere heißt: ps ging nicht (Sandbox).
       if (err && (err.code !== 1 || err.killed)) return resolve(null)
       const found = new Map()
       for (const line of stdout.split('\n')) {
         const [, pid, stat, start] = line.match(/^\s*(\d+)\s+(\S+)\s+(.+?)\s*$/) ?? []
-        if (pid && !stat.startsWith('Z')) found.set(Number(pid), start)
+        if (pid && !stat.startsWith('Z')) found.set(Number(pid), { start, paused: stat.startsWith('T') })
       }
       resolve(found)
     })
@@ -53,7 +53,7 @@ function startTimes(pids) {
 }
 
 export async function identify(pid) {
-  return { pid, start: (await startTimes([pid]))?.get(pid) ?? null }
+  return { pid, start: (await startTimes([pid]))?.get(pid)?.start ?? null }
 }
 
 function pidExists(pid) {
@@ -88,13 +88,16 @@ async function liveTickets({ clean = false } = {}) {
   const tickets = readTickets()
   if (!tickets.length) return []
   const times = await startTimes([...new Set(tickets.flatMap((t) => t.processes.map((p) => p.pid)))])
-  const lives = ({ pid, start }) => (times && start ? times.get(pid) === start : pidExists(pid))
+  const lives = ({ pid, start }) => (times && start ? times.get(pid)?.start === start : pidExists(pid))
   const live = []
   for (const ticket of tickets) {
-    if (ticket.processes.some(lives)) live.push(ticket)
+    if (ticket.processes.some(lives)) live.push({ ticket, paused: ticket.processes.some(({ pid }) => times?.get(pid)?.paused) })
     else if (clean) rmSync(ticketFile(ticket.id), { force: true })
   }
-  return live.sort((a, b) => a.order - b.order)
+  live.sort((a, b) => a.ticket.order - b.ticket.order)
+  // Ein angehaltener Wartender behält seinen Rang, kann aber nicht starten. Er hielte alle dahinter auf.
+  const stuck = ({ ticket, paused }) => paused && !ticket.startedAt
+  return [...live.filter((t) => !stuck(t)), ...live.filter(stuck)].map((t) => t.ticket)
 }
 
 export async function snapshot() {
@@ -168,8 +171,10 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
     /** Lebt der Befehl weiter, obwohl devhub hart beendet wurde, bleibt der Platz belegt. */
     async attach(pid) {
       ticket.processes.push(await identify(pid))
-      // Ein kurzer Befehl kann inzwischen fertig sein; die Marke käme sonst zurück.
-      if (!released) writeJson(ticketFile(ticket.id), ticket)
+      // Fertig oder freigegeben, während gemessen wurde: Die Marke käme sonst zurück.
+      await locked(async () => {
+        if (!released && existsSync(ticketFile(ticket.id))) writeJson(ticketFile(ticket.id), ticket)
+      })
     }
   }
 }

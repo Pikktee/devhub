@@ -97,11 +97,22 @@ export async function memoryOfGroup(pgid) {
   return members.reduce((sum, member) => sum + member.rss, 0)
 }
 
+/** Alles, was ein Prozess gestartet hat, auch über mehrere Stufen. */
+export async function descendantsOf(pid) {
+  const { stdout } = await run('ps', ['-Ao', 'pid=,ppid='], { timeout: 5000 })
+  const pairs = stdout.trim().split('\n').map((line) => line.trim().split(/\s+/).map(Number))
+  const found = [pid]
+  for (const parent of found) for (const [child, ppid] of pairs) if (ppid === parent && !found.includes(child)) found.push(child)
+  return found.slice(1)
+}
+
 /** Startzeit eines Prozesses, wie `ps` sie sieht - zusammen mit der PID ein Ausweis. */
 export async function startTimeOf(pid) {
   if (!pid) return null
   try {
-    const { stdout } = await run('ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 5000 })
+    // Verglichen wird Text: In einer deutschen Shell hieße derselbe Zeitpunkt anders.
+    const env = { ...process.env, LC_ALL: 'C' }
+    const { stdout } = await run('ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 5000, env })
     return stdout.trim() || null
   } catch {
     return null

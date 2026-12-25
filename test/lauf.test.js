@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { once } from 'node:events'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +13,7 @@ const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 
 const registryStore = await import('../src/registry.js')
 const supervisor = await import('../src/supervisor.js')
+const stateStore = await import('../src/state.js')
 const { probePort } = await import('../src/probe.js')
 const { portFor } = await import('../src/ports.js')
 const { describeProject } = await import('../src/discovery.js')
@@ -81,6 +83,53 @@ test('erkennt, wenn ein Server auf eine andere Nummer ausweicht', async (t) => {
   assert.match(ergebnis.warnings.join(' '), /ausgewichen/)
   assert.equal(ergebnis.processes.length, 0, 'ein ausgewichener Server wird nicht als laufend geführt')
   assert.equal(await probePort(portFor(slot, 'frontend') + 7), false, 'der ausgewichene Prozess wurde gestoppt')
+})
+
+const projekt = async (name, processes, files) => {
+  const root = mkdtempSync(join(tmpdir(), 'devhub-projekt-'))
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text)
+  writeFileSync(join(root, 'devhub.json'), JSON.stringify({ name, profiles: { default: processes } }))
+  const registry = registryStore.load()
+  const slot = await freierSlot(registry)
+  registryStore.addProject(registry, { name, path: root, slot })
+  registryStore.save(registry)
+  return slot
+}
+const LAUSCHT = "import n from 'node:net'; setTimeout(() => n.createServer().listen(Number(process.argv[2]), '127.0.0.1'), Number(process.argv[3] ?? 0))"
+
+test('scheitert die zweite Rolle, bleibt die erste nicht herrenlos zurück', async (t) => {
+  const node = (role, ...args) => ({ name: role, role, cmd: [process.execPath, 'server.mjs', '{port}', ...args] })
+  const slot = await projekt('halb', [node('backend'), node('frontend')], { 'server.mjs': LAUSCHT })
+  const net = await import('node:net')
+  const fremd = net.createServer().listen(portFor(slot, 'frontend'), '127.0.0.1')
+  await once(fremd, 'listening')
+  t.after(() => fremd.close())
+  await assert.rejects(supervisor.up('halb'), /belegt/)
+  await new Promise((r) => setTimeout(r, 300))
+  assert.equal(await probePort(portFor(slot, 'backend')), false)
+  assert.equal(stateStore.get('halb', 'default') ?? null, null)
+})
+
+test('ein Server ist schon vermerkt, bevor er antwortet', async () => {
+  const cmd = [process.execPath, 'server.mjs', '{port}', '1500']
+  await projekt('langsam', [{ name: 'web', role: 'frontend', cmd }], { 'server.mjs': LAUSCHT })
+  const starting = supervisor.up('langsam')
+  await new Promise((r) => setTimeout(r, 900))
+  // Endete der Hub jetzt, könnte der nächste ihn damit noch stoppen.
+  assert.ok(stateStore.get('langsam', 'default')?.processes[0].pgid)
+  assert.ok((await starting).ok)
+  assert.ok((await supervisor.down('langsam')).ok)
+})
+
+test('ein fremder Server hat die Startzeit seines Prozesses, ein gestoppter keine', async () => {
+  const net = await import('node:net')
+  const server = net.createServer().listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const since = await supervisor.sinceOf({ state: 'läuft', processes: [{ foreign: true, port: server.address().port }] })
+  server.close()
+  const age = Date.now() - Date.parse(since)
+  assert.ok(age >= 0 && age < 600_000, since)
+  assert.equal(await supervisor.sinceOf({ state: 'gestoppt', processes: [] }), null)
 })
 
 test('startet nichts auf einer fremd belegten Nummer', async (t) => {

@@ -11,6 +11,7 @@ import {
   pruneWorktrees,
   registerWorktree,
   restart,
+  sinceOf,
   tailLog,
   up
 } from '../supervisor.js'
@@ -26,6 +27,7 @@ import { assertOpenablePath, openLocalPath } from '../open.js'
 import { listDevices, setDisplay } from '../devices/index.js'
 import { claim, release } from '../devices/claims.js'
 import { freeSlot, moveToFront, snapshot } from '../queue.js'
+import { createCode, remoteStatus, setRemote, unpair } from '../remote.js'
 import { bonjourHost, lanAddress, networkHostFor } from '../net.js'
 
 /** Worktrees, die git kennt, devhub aber noch nicht gestartet hat - damit man sie sieht. */
@@ -41,7 +43,8 @@ async function projectPayload(registry, project, { withMemory = false } = {}) {
   const profiles = []
   if (project.adopted) {
     for (const profile of Object.keys(project.profiles)) {
-      profiles.push(await instanceStatus(project, profile, stateStore.get(project.name, profile), { withMemory }))
+      const status = await instanceStatus(project, profile, stateStore.get(project.name, profile), { withMemory })
+      profiles.push({ ...status, since: await sinceOf(status) })
     }
   } else {
     for (const [profile, specs] of Object.entries(project.profiles)) {
@@ -223,6 +226,32 @@ export const routes = [
     method: 'POST',
     pattern: /^\/api\/queue\/([^/]+)\/free$/,
     handler: async (_req, [id]) => freeSlot(id)
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/remote$/,
+    handler: async () => remoteStatus()
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/remote$/,
+    handler: async (_req, _params, _query, body) => {
+      await setRemote(body.enabled === true)
+      return remoteStatus()
+    }
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/remote\/code$/,
+    handler: async () => ({ code: await createCode(), ...remoteStatus() })
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/remote\/devices\/([^/]+)\/unpair$/,
+    handler: async (_req, [id]) => {
+      await unpair(id)
+      return remoteStatus()
+    }
   },
   {
     method: 'GET',

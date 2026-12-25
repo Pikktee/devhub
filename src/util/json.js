@@ -16,9 +16,9 @@ export function readJson(file, fallback = undefined) {
 
 /** Erst danebenschreiben, dann umbenennen - ein abgebrochener Schreibvorgang
  *  darf die Registry nicht halbfertig zurücklassen. */
-export function writeJson(file, data) {
+export function writeJson(file, data, { mode = 0o666 } = {}) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp-${process.pid}`
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode })
   renameSync(tmp, file)
 }

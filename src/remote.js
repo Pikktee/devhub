@@ -4,9 +4,9 @@ import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { configDir } from './paths.js'
 import { listDevices, setDisplay } from './devices/index.js'
-import { listenerOn, startTimeOf } from './probe.js'
 import { freeSlot, moveToFront } from './queue.js'
-import { withLock } from './registry.js'
+import { describeProject } from './discovery.js'
+import { load as loadRegistry, withLock } from './registry.js'
 import { down, restart, up } from './supervisor.js'
 import { timestamp } from './util/fmt.js'
 import { readJson, writeJson } from './util/json.js'
@@ -19,7 +19,6 @@ import { readJson, writeJson } from './util/json.js'
 export const remoteFile = join(configDir, 'remote.json')
 export const REMOTE_PORT = 4010
 const CODE_MINUTES = 10
-const CODE_TRIES = 5
 // Ohne 0/O, 1/I/L: Der Code wird abgetippt.
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
 
@@ -33,7 +32,7 @@ function change(edit) {
     async () => {
       const config = loadRemote()
       const result = edit(config)
-      writeJson(remoteFile, config)
+      writeJson(remoteFile, config, { mode: 0o600 })
       return result
     },
     { file: `${remoteFile}.lock` }
@@ -54,31 +53,45 @@ export const setRemote = (enabled) => change((config) => void (config.enabled = 
 export async function createCode(now = Date.now()) {
   const code = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('')
   await change((config) => {
-    config.code = { hash: sha(code), until: now + CODE_MINUTES * 60_000, tries: 0 }
+    config.code = { hash: sha(code), until: now + CODE_MINUTES * 60_000 }
   })
   return code
 }
 
-/** Tauscht einen Code gegen den Schlüssel eines Geräts. Gespeichert wird nur dessen Prüfsumme. */
+/** Für die eigene Oberfläche am Mac: alles außer den Prüfsummen. */
+export function remoteStatus() {
+  const { enabled, port, devices, code } = loadRemote()
+  return {
+    enabled,
+    address: tailnetAddress(),
+    port,
+    codeUntil: code && Date.now() < code.until ? code.until : null,
+    devices: devices.map(({ id, name, pairedAt }) => ({ id, name, pairedAt }))
+  }
+}
+
+/**
+ * Tauscht einen Code gegen den Schlüssel eines Geräts. Gespeichert wird nur dessen Prüfsumme.
+ *
+ * Fehlversuche werden nicht gezählt: Mit einer Grenze könnte jeder, der die Seite erreicht, das Koppeln
+ * verhindern. Raten lohnt nicht, 31^8 Codes stehen gegen zehn Minuten.
+ */
 export async function pair(code, name, now = Date.now()) {
   const given = sha(String(code ?? '').toUpperCase().replace(/[^0-9A-Z]/g, ''))
+  const matches = (config) => config.code?.hash === given && now < config.code.until
   const token = randomBytes(32).toString('base64url')
-  const ok = await change((config) => {
-    const valid = config.code && now < config.code.until && config.code.tries < CODE_TRIES
-    if (!valid) config.code = null
-    else if (config.code.hash !== given) config.code.tries++
-    else {
-      config.code = null
-      config.devices.push({
-        id: randomBytes(3).toString('hex'),
-        name: String(name ?? '').trim().slice(0, 60) || 'Gerät',
-        hash: sha(token),
-        pairedAt: new Date(now).toISOString()
-      })
-      return true
-    }
-    return false
-  })
+  // Erst ohne Sperre nachsehen: Falsche Codes sollen weder schreiben noch jemanden aufhalten.
+  const ok = matches(loadRemote()) && (await change((config) => {
+    if (!matches(config)) return false
+    config.code = null
+    config.devices.push({
+      id: randomBytes(3).toString('hex'),
+      name: String(name ?? '').trim().slice(0, 60) || 'Gerät',
+      hash: sha(token),
+      pairedAt: new Date(now).toISOString()
+    })
+    return true
+  }))
   if (!ok) throw fail(403, 'Der Code stimmt nicht oder ist abgelaufen.')
   return token
 }
@@ -100,34 +113,34 @@ function deviceOf(req) {
 /** Der Ordner steht schon daneben; Pfade mit dem Benutzernamen gehen niemanden etwas an. */
 const withoutHome = (text) => String(text).replaceAll(homedir(), '~')
 
-/** Was devhub nicht gestartet hat, hat keinen Vermerk. Gerade so etwas bleibt gern liegen, also den Prozess fragen. */
-async function startOf(profile) {
-  if (profile.startedAt) return profile.startedAt
-  const proc = profile.processes.find((p) => p.foreign && p.port)
-  const started = new Date((await startTimeOf(proc && (await listenerOn(proc.port))?.pid)) ?? NaN)
-  return Number.isNaN(started.getTime()) ? null : started.toISOString()
-}
+/** Meldungen von devhub enthalten Logzeilen, Befehle und Pfade. Hinaus geht der erste Satz ohne Pfad. */
+export const publicText = (text) =>
+  String(text)
+    .split('\n')[0]
+    .replace(/ Letzte Zeilen:$/, '')
+    .replace(/\(?(~|\/(Users|Volumes|private|var|opt|tmp))\/.*$/, '…')
 
 /** Nur, was die Fernbedienung anzeigt: keine Pfade, keine Befehle, keine Logs. */
-export async function remoteView({ projects, queue }) {
+export function remoteView({ projects, queue }) {
   const run = (t) => {
     const folder = t.cwd.split('/').slice(-2).join('/')
     return { id: t.id, label: withoutHome(t.label.replace(` in ${t.cwd}`, '')), folder, queuedAt: t.queuedAt, startedAt: t.startedAt }
   }
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
-    servers: await Promise.all(projects
+    servers: projects
       .filter((p) => p.adopted)
       .flatMap((p) =>
-        p.profiles.map(async (profile) => ({
+        p.profiles.map((profile) => ({
           name: p.name,
           title: p.title,
           profile: profile.profile,
           state: profile.state,
-          startedAt: profile.state === 'gestoppt' ? null : await startOf(profile),
+          startedAt: profile.since ?? null,
+          ...progressOf(p.name, profile),
           foreign: profile.processes.some((proc) => proc.foreign)
         }))
-      ))
+      )
   }
 }
 
@@ -136,10 +149,47 @@ const remoteDevice = ({ id, name, model, os, platform, state, panel, test, probl
   claim: claim && { until: claim.until, note: claim.note || claim.owner.split('/').at(-1) }
 })
 
-/** `up` und `down` liefern Befehle, Pfade und bei Fehlern Logzeilen mit. Hinaus geht nur, ob es geklappt hat. */
-const outcome = async (running) => {
-  const { ok, warnings } = await running
-  return { ok, warnings: (warnings ?? []).map((w) => withoutHome(w.split('\n')[0].replace(/ Letzte Zeilen:$/, ''))) }
+const jobs = new Map()
+const jobKey = (name, profile) => `${name}#${profile}`
+const PROBLEM_MS = 10 * 60_000
+
+/** Ein alter Fehler sagt nichts mehr, wenn der Server inzwischen anders gestartet wurde. */
+function progressOf(name, { profile, state }) {
+  const job = jobs.get(jobKey(name, profile))
+  const fresh = job?.problem && state !== 'läuft' && Date.now() < job.failedAt + PROBLEM_MS
+  return { busy: job?.action ?? null, problem: fresh ? job.problem : null }
+}
+
+const STEPS = { up, down, restart }
+
+/**
+ * Ein Start kann Minuten dauern, so lange hält keine Handyverbindung. Nach kurzer Zeit kommt deshalb
+ * `pending` zurück, und `state` zeigt, was läuft und ob es schiefging.
+ */
+async function operate(action, name, profile, waitMs = 5000) {
+  const project = describeProject(loadRegistry(), name)
+  if (!project?.profiles[profile]) throw fail(404, 'Dieses Projekt gibt es nicht mehr.')
+  const key = jobKey(name, profile)
+  if (jobs.get(key)?.action) throw fail(409, 'Hier läuft schon ein Start oder Stopp.')
+  const job = { action, problem: null }
+  jobs.set(key, job)
+  const running = STEPS[action](name, { profile })
+    .then(
+      ({ ok, warnings, changed }) => ({ ok, changed: changed !== false, warnings: (warnings ?? []).map(publicText) }),
+      (err) => {
+        console.error(`${timestamp()} devhub  Fernbedienung ${action} ${name}: ${err.message}`)
+        return { ok: false, changed: false, warnings: [publicText(err.message)] }
+      }
+    )
+    .then((result) => {
+      job.action = null
+      if (result.ok) jobs.delete(key)
+      else Object.assign(job, { problem: result.warnings.join(' '), failedAt: Date.now() })
+      return result
+    })
+  let timer
+  const late = new Promise((r) => (timer = setTimeout(r, waitMs, { ok: true, pending: true, changed: true, warnings: [] })))
+  return Promise.race([running, late]).finally(() => clearTimeout(timer))
 }
 
 const profileOf = (body) => (typeof body.profile === 'string' ? body.profile : 'default')
@@ -147,9 +197,9 @@ const profileOf = (body) => (typeof body.profile === 'string' ? body.profile : '
 /** Alles, was von außen geht. Was hier fehlt, gibt es nicht. */
 const actions = [
   ['GET', /^\/remote\/devices$/, async () => ({ devices: (await listDevices({ apple: false })).map(remoteDevice) })],
-  ['POST', /^\/remote\/servers\/([^/]+)\/up$/, ([name], body) => outcome(up(name, { profile: profileOf(body) }))],
-  ['POST', /^\/remote\/servers\/([^/]+)\/down$/, ([name], body) => outcome(down(name, { profile: profileOf(body) }))],
-  ['POST', /^\/remote\/servers\/([^/]+)\/restart$/, ([name], body) => outcome(restart(name, { profile: profileOf(body) }))],
+  ['POST', /^\/remote\/servers\/([^/]+)\/up$/, ([name], body) => operate('up', name, profileOf(body))],
+  ['POST', /^\/remote\/servers\/([^/]+)\/down$/, ([name], body) => operate('down', name, profileOf(body))],
+  ['POST', /^\/remote\/servers\/([^/]+)\/restart$/, ([name], body) => operate('restart', name, profileOf(body))],
   ['POST', /^\/remote\/queue\/([^/]+)\/first$/, ([id]) => moveToFront(id)],
   ['POST', /^\/remote\/queue\/([^/]+)\/free$/, ([id]) => freeSlot(id)],
   [
@@ -158,7 +208,12 @@ const actions = [
     async ([id], body) => {
       const device = (await listDevices({ apple: false })).find((d) => d.id === id)
       if (!device) throw fail(404, 'Das Gerät ist nicht mehr da.')
-      await setDisplay(device, body.display === 'on' ? 'on' : 'off', { owner: 'devhub-Fernbedienung', force: body.force === true })
+      try {
+        await setDisplay(device, body.display === 'on' ? 'on' : 'off', { owner: 'devhub-Fernbedienung', force: body.force === true })
+      } catch (err) {
+        if (err.status !== 409) throw err
+        throw fail(409, `${device.name} ist gerade belegt: ${device.claim ? remoteDevice(device).claim.note : 'eine andere Sitzung'}.`)
+      }
     }
   ]
 ]
@@ -212,7 +267,8 @@ export function createRemote({ overview, forgetOverview }) {
       payload = (await answer(req)) ?? { ok: true }
     } catch (err) {
       status = err.status ?? 500
-      payload = { error: withoutHome(err.message) }
+      if (!err.status) console.error(`${timestamp()} devhub  Fernbedienung ${req.url}: ${err.message}`)
+      payload = { error: publicText(err.message) }
     }
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     res.end(JSON.stringify(payload))

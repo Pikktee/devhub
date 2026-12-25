@@ -239,9 +239,11 @@ Geräte dürfen dunkel bleiben, denn ein entsperrtes Telefon mit schwarzem Schir
 
 **In der Menüleiste.** `macos/build.sh` baut eine kleine App nach `~/Applications` und startet sie (braucht
 Xcode). Sie startet und stoppt Server, zeigt schwere Läufe (vorziehen, Platz freigeben) und die Geräte mit
-Zustand und Belegung und schaltet den Schirm der Testgeräte. Hat eine
-Sitzung das Gerät belegt, fragt sie vorher nach. Abgefragt wird nur, solange das Fenster offen ist, damit
-keine Messung am Telefon gestört wird. „Beim Anmelden starten" steht hinter dem Zahnrad.
+Zustand und Belegung und schaltet den Schirm der Testgeräte. Hat eine Sitzung das Gerät belegt, fragt sie
+vorher nach. Telefone fragt sie nur, solange das Fenster offen ist, damit keine Messung gestört wird. Das
+Symbol zeigt auch sonst, ob ein schwerer Lauf aktiv ist (Sanduhr) oder devhub nicht antwortet (Warndreieck).
+Server stehen mit Laufzeit da, die ältesten zuerst, damit Vergessenes auffällt. Hinter dem Zahnrad: „Beim
+Anmelden starten" und die [Fernbedienung](#fernbedienung) mit dem Kopplungscode.
 
 ## Schwere Läufe
 

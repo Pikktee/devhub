@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -68,27 +66,20 @@ test('ein Code koppelt genau einmal, und im Klartext steht nichts auf der Platte
     assert.equal((await call('state', { token })).status, 401)
   }))
 
-test('ein fremder Server hat die Startzeit seines Prozesses, ein gestoppter keine', async () => {
-  const server = createServer().listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const profile = (state, processes) => ({ profile: 'default', state, processes })
-  const project = (name, p) => ({ name, title: name, adopted: true, profiles: [p] })
-  const { servers } = await remote.remoteView({
-    queue: { running: [], waiting: [] },
-    projects: [project('fremd', profile('läuft', [{ foreign: true, port: server.address().port }])), project('aus', profile('gestoppt', []))]
-  })
-  server.close()
-  const age = Date.now() - Date.parse(servers[0].startedAt)
-  assert.ok(age >= 0 && age < 600_000, servers[0].startedAt)
-  assert.equal(servers[1].startedAt, null)
-})
-
-test('Raten und Warten machen den Code ungültig', async () => {
+test('Raten sperrt niemanden aus, Warten macht den Code ungültig', async () => {
   const code = await remote.createCode()
-  for (let i = 0; i < 5; i++) await assert.rejects(remote.pair('AAAAAAAA', 'x'))
-  await assert.rejects(remote.pair(code, 'x'), /abgelaufen/)
+  await Promise.all(Array.from({ length: 200 }, () => assert.rejects(remote.pair('AAAAAAAA', 'x'))))
+  assert.ok(await remote.pair(code, 'x'))
   const late = await remote.createCode()
   await assert.rejects(remote.pair(late, 'x', Date.now() + 11 * 60_000), /abgelaufen/)
+  assert.equal(statSync(remote.remoteFile).mode & 0o777, 0o600)
+  assert.ok(!JSON.stringify(remote.remoteStatus()).includes('hash'))
+})
+
+test('Meldungen gehen ohne Pfade und Folgezeilen hinaus', () => {
+  assert.equal(remote.publicText('x wurde nicht bereit (beendet). Letzte Zeilen:\n  geheim'), 'x wurde nicht bereit (beendet).')
+  assert.equal(remote.publicText('Arbeitsverzeichnis /Volumes/Daten/Mein Ordner/x existiert nicht'), 'Arbeitsverzeichnis …')
+  assert.equal(remote.publicText('Port 5123 (a/web) ist belegt von node (PID 7)'), 'Port 5123 (a/web) ist belegt von node (PID 7)')
 })
 
 test('steuert die Warteschlange, aber nichts außerhalb der Liste', () =>
@@ -110,15 +101,22 @@ test('Starten und Stoppen melden nur das Ergebnis, keine Befehle, Pfade oder Log
     const root = mkdtempSync(join(tmpdir(), 'devhub-projekt-'))
     writeFileSync(join(root, 'geht.mjs'), "import n from 'node:net'; n.createServer().listen(Number(process.argv[2]), '127.0.0.1')")
     writeFileSync(join(root, 'kaputt.mjs'), "console.log('GEHEIMES-LOG'); process.exit(1)")
+    writeFileSync(join(root, 'langsam.mjs'), "setTimeout(() => process.exit(1), 6500)")
     const web = (file) => [{ name: 'web', role: 'frontend', cmd: [process.execPath, file, '{port}'] }]
-    writeFileSync(join(root, 'devhub.json'), JSON.stringify({ name: 'fern', profiles: { default: web('geht.mjs'), kaputt: web('kaputt.mjs') } }))
+    writeFileSync(join(root, 'devhub.json'), JSON.stringify({ name: 'fern', profiles: { default: web('geht.mjs'), kaputt: web('kaputt.mjs'), langsam: web('langsam.mjs') } }))
     const registry = registryStore.load()
     registryStore.addProject(registry, { name: 'fern', path: root, slot: registryStore.nextFreeSlot(registry) })
-    registryStore.setProfileSlot(registry, 'fern', 'kaputt', registryStore.nextFreeSlot(registry))
+    for (const profile of ['kaputt', 'langsam']) registryStore.setProfileSlot(registry, 'fern', profile)
     registryStore.save(registry)
 
-    assert.deepEqual(await call('servers/fern/up', { token, body: {} }), { status: 200, ok: true, warnings: [] })
-    assert.deepEqual(await call('servers/fern/down', { token, body: {} }), { status: 200, ok: true, warnings: [] })
+    assert.deepEqual(await call('servers/fern/up', { token, body: {} }), { status: 200, ok: true, changed: true, warnings: [] })
+    assert.deepEqual(await call('servers/fern/down', { token, body: {} }), { status: 200, ok: true, changed: true, warnings: [] })
+    assert.equal((await call('servers/gibtsnicht/down', { token, body: {} })).status, 404)
+    // Langsamer als die Frist: Die Antwort kommt trotzdem gleich, der Zustand zeigt den Rest.
+    const slow = await call('servers/fern/up', { token, body: { profile: 'langsam' } })
+    assert.equal(slow.pending, true)
+    assert.equal((await call('servers/fern/up', { token, body: { profile: 'langsam' } })).status, 409)
+    await call('servers/fern/down', { token, body: {} })
     const broken = await call('servers/fern/up', { token, body: { profile: 'kaputt' } })
     assert.equal(broken.ok, false, JSON.stringify(broken))
     assert.match(broken.warnings[0], /nicht bereit/)
