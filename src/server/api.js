@@ -12,7 +12,6 @@ import {
   registerWorktree,
   restart,
   sinceOf,
-  tailLog,
   up
 } from '../supervisor.js'
 import { listWorktrees, worktreeInfo } from '../git.js'
@@ -24,6 +23,7 @@ import { serviceStatus } from '../service.js'
 import { instance } from '../paths.js'
 import { clearHubLog, recordEvent, readHubLogTail } from '../history.js'
 import { assertOpenablePath, openLocalPath } from '../open.js'
+import { tailLog } from '../logs.js'
 import { listDevices, setDisplay } from '../devices/index.js'
 import { claim, release } from '../devices/claims.js'
 import { freeSlot, moveToFront, snapshot } from '../queue.js'
@@ -536,13 +536,7 @@ export const routes = [
       }
       const project = describeProject(registry, body.project)
       if (!project) throw Object.assign(new Error('Unbekanntes Projekt'), { status: 404 })
-      if (body.finder) {
-        spawn('open', [project.path], { detached: true, stdio: 'ignore' }).unref()
-        return { opened: project.path, finder: true }
-      }
-      const editor = registry.settings.editor ?? 'cursor'
-      spawn(editor, [project.path], { detached: true, stdio: 'ignore' }).unref()
-      return { opened: project.path, editor }
+      return openLocalPath(project.path, { finder: Boolean(body.finder), folder: true, editor: registry.settings.editor ?? 'cursor' })
     }
   },
   {

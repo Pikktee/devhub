@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { home } from './paths.js'
 
@@ -7,6 +7,21 @@ import { home } from './paths.js'
  * Node, mit dem der Hub selbst läuft. Ein `npm run dev` scheitert dann mit
  * "command not found" - und zwar erst im Log, wo es niemand sieht.
  */
+/**
+ * Homebrew löscht beim Aktualisieren den Ordner mit der Versionsnummer, auf den `process.execPath` zeigt.
+ * Der Verweis in `bin` bleibt.
+ */
+export function stableNode() {
+  const same = (path) => {
+    try {
+      return realpathSync(path) === realpathSync(process.execPath)
+    } catch {
+      return false
+    }
+  }
+  return ['/opt/homebrew/bin/node', '/usr/local/bin/node'].find(same) ?? process.execPath
+}
+
 export function childPath(basePath = process.env.PATH ?? '') {
   const candidates = [
     dirname(process.execPath),

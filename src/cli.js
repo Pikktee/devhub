@@ -14,7 +14,6 @@ import {
   registerWorktree,
   restart,
   statusOf,
-  tailLog,
   up
 } from './supervisor.js'
 import { worktreeInfo } from './git.js'
@@ -35,6 +34,7 @@ import { selectDevice } from './devices/parse.js'
 import { createCode, loadRemote, setRemote, tailnetAddress, unpair } from './remote.js'
 import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
 import { deliver } from './alerts.js'
+import { tailLog } from './logs.js'
 import { createMonitor, gigabytes } from './system.js'
 
 const ALIASES = {
@@ -957,12 +957,14 @@ async function holdSlot(label) {
 async function cmdSystem([action, target], flags) {
   if (action === 'alerts') return cmdAlerts(target)
   if (action) throw new Error('devhub system [--json] | devhub system alerts <programm>|off|test')
-  const { cpu, memory, disks, load, problems, consumers } = await createMonitor().read()
-  if (flags.json) return console.log(JSON.stringify({ cpu, memory, disks, load, problems, consumers }, null, 2))
+  const { cpu, memory, disks, load, problems, byCpu, byMemory } = await createMonitor().read()
+  if (flags.json) return console.log(JSON.stringify({ cpu, memory, disks, load, problems, byCpu, byMemory }, null, 2))
   console.log(`${color.bold(load)}  Prozessor ${cpu.percent} %, Arbeitsspeicher ${memory.available} % verfügbar`)
   for (const { level, text } of problems) console.log((level === 'bad' ? color.red : color.yellow)(text))
   console.log(table(disks.map((d) => [d.name, `${gigabytes(d.free)} frei`, color.dim(`von ${gigabytes(d.total)}`)])))
-  console.log(`\n${table(consumers.map((c) => [c.name, `${c.cpu} %`, bytes(c.memory), color.dim([c.session, c.detail].filter(Boolean).join(' · '))]))}`)
+  const rows = (list, value) => list.map((c) => [`  ${c.name}`, value(c), color.dim([c.session, c.detail].filter(Boolean).join(' · '))])
+  console.log(`\nProzessor\n${table([...rows(byCpu, (c) => `${c.percent} %`), ['  Übriges', `${cpu.other} %`, '']])}`)
+  console.log(`\nArbeitsspeicher\n${table(rows(byMemory, (c) => bytes(c.bytes)))}`)
 }
 
 async function cmdAlerts(target) {

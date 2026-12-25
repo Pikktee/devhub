@@ -122,10 +122,10 @@ export const publicText = (text) =>
     .replace(/\(?(~|\/(Users|Volumes|private|var|opt|tmp))\/.*$/, '…')
 
 /** Namen von Läufen enthalten den Befehl und damit oft Pfade, alles andere sind Zahlen und Programmnamen. */
-export const remoteSystem = ({ consumers, ...rest }) => ({
-  ...rest,
-  consumers: consumers.map((c) => ({ ...c, name: withoutHome(c.name) }))
-})
+export const remoteSystem = ({ byCpu, byMemory, ...rest }) => {
+  const clean = (list) => list.map((c) => ({ ...c, name: withoutHome(c.name) }))
+  return { ...rest, byCpu: clean(byCpu), byMemory: clean(byMemory) }
+}
 
 /** Nur, was die Fernbedienung anzeigt: keine Pfade, keine Befehle, keine Logs. */
 export function remoteView({ projects, queue }) {

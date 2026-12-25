@@ -173,6 +173,7 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
       }
       // Vorgelassen worden, während er auf Speicher wartete: Jetzt wartet er wieder auf die Reihe.
       if (own.waitsFor) writeJson(ticketFile(ticket.id), { ...own, waitsFor: undefined })
+      turnSince = null
       return { position: waiting.indexOf(own) + 1, running }
     })
     if (state?.started) break

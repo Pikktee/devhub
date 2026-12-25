@@ -121,7 +121,7 @@ extension Date {
         if minutes >= 2880 { return "\(minutes / 1440) Tagen" }
         if minutes >= 1440 { return "einem Tag" }
         if minutes >= 60 { return "\(minutes / 60) Std." }
-        return minutes == 0 ? "eben" : "\(minutes) Min."
+        return minutes == 0 ? "einem Moment" : "\(minutes) Min."
     }
 }
 
@@ -547,6 +547,7 @@ final class RemoteStore {
     private(set) var remote: Remote?
     private(set) var code: String?
     private(set) var message: String?
+    private var messageIsFromPoll = false
 
     let client: HubClient
 
@@ -556,7 +557,7 @@ final class RemoteStore {
 
     func watch() async {
         while !Task.isCancelled {
-            await load { try await self.client.remote() }
+            await load(isPoll: true) { try await self.client.remote() }
             try? await Task.sleep(for: .seconds(2))
         }
     }
@@ -565,16 +566,19 @@ final class RemoteStore {
     func makeCode() async { await load { try await self.client.pairingCode() } }
     func unpair(_ id: String) async { await load { try await self.client.unpair(id) } }
 
-    private func load(_ ask: () async throws -> Remote) async {
+    /// Die Abfrage alle zwei Sekunden räumt nur ihre eigene Meldung weg, nicht die eines Knopfdrucks.
+    private func load(isPoll: Bool = false, _ ask: () async throws -> Remote) async {
         do {
             let fresh = try await ask()
             remote = fresh
             // Benutzt oder abgelaufen: Ein alter Code auf dem Schirm führte nur in die Irre.
             code = fresh.codeUntil == nil ? nil : fresh.code ?? code
-            message = nil
+            if !isPoll || messageIsFromPoll { message = nil }
         } catch is CancellationError {
         } catch let error as URLError where error.code == .cancelled {
         } catch {
+            guard !isPoll || message == nil || messageIsFromPoll else { return }
+            messageIsFromPoll = isPoll
             message = error is URLError ? "devhub antwortet nicht." : error.localizedDescription
         }
     }

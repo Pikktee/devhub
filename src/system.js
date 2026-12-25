@@ -83,13 +83,27 @@ export function assess({ cpu, memory, disks }) {
 
 /* ---------- Verbraucher ---------- */
 
+/** `ps` schreibt verbrauchte Rechenzeit als `MM:SS.hh`, `HH:MM:SS` oder mit Tagen davor (`2-03:04:05`). */
+export function parseCpuTime(text) {
+  const [, days, clock] = text.match(/^(?:(\d+)-)?([\d:.]+)$/) ?? []
+  return clock ? clock.split(':').reduce((sum, part) => sum * 60 + Number(part), 0) + Number(days ?? 0) * 86_400 : 0
+}
+
 export function parseProcesses(text) {
   const list = []
   for (const line of (text ?? '').split('\n')) {
-    const [, pid, ppid, pgid, cpu, rss, command] = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/) ?? []
-    if (pid) list.push({ pid: +pid, ppid: +ppid, pgid: +pgid, cpu: +cpu, rss: rss * 1024, command })
+    const [, pid, ppid, pgid, time, rss, command] = line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+([\d:.-]+)\s+(\d+)\s+(.+)$/) ?? []
+    if (pid) list.push({ pid: +pid, ppid: +ppid, pgid: +pgid, time: parseCpuTime(time), rss: rss * 1024, command })
   }
   return list
+}
+
+/** Rechenzeit seit der vorigen Messung. Wer damals noch nicht lief, hat alles seitdem verbraucht. */
+export function spentSince(processes, before) {
+  return processes.map((p) => {
+    const earlier = before.get(p.pid)
+    return { ...p, cpu: earlier === undefined || p.time < earlier ? p.time : p.time - earlier }
+  })
 }
 
 const SYSTEM = /^(\/System\/|\/usr\/(libexec|sbin|bin)\/|\/sbin\/|\/bin\/|\/Library\/Apple\/)/
@@ -139,17 +153,25 @@ export function groupProcesses(processes, { owners = new Map(), groups = new Map
   for (const p of processes) {
     const owner = ownerOf(p)
     const key = `${owner.kind}:${owner.name}:${owner.pid ?? ''}`
-    const group = found.get(key) ?? { ...owner, cpu: 0, memory: 0, programs: new Map() }
+    const group = found.get(key) ?? { ...owner, key, cpu: 0, memory: 0, programs: new Map() }
     group.cpu += p.cpu
     group.memory += p.rss
-    const program = programOf(p.command)
-    group.programs.set(program, (group.programs.get(program) ?? 0) + p.cpu + p.rss / GB)
+    const name = programOf(p.command)
+    const program = group.programs.get(name) ?? { cpu: 0, memory: 0 }
+    group.programs.set(name, { cpu: program.cpu + p.cpu, memory: program.memory + p.rss })
     found.set(key, group)
   }
-  return [...found.values()].map(({ programs, ...group }) => ({
-    ...group,
-    detail: [...programs].sort((a, b) => b[1] - a[1])[0][0]
-  }))
+  return [...found.values()]
+}
+
+/** Fasst mehrere Messungen oder gleichnamige Gruppen zusammen. Speicher zählt nur aus der letzten Messung. */
+function addGroup(into, group, { memory }) {
+  into.cpu += group.cpu
+  if (memory) into.memory += group.memory
+  for (const [name, used] of group.programs) {
+    const program = into.programs.get(name) ?? { cpu: 0, memory: 0 }
+    into.programs.set(name, { cpu: program.cpu + used.cpu, memory: program.memory + (memory ? used.memory : 0) })
+  }
 }
 
 function readSession(file) {
@@ -218,30 +240,49 @@ async function namePlaces(groups) {
 /** Mehrere losgelöste Prozesse desselben Projekts sind für den Betrachter einer. */
 function sameNames(groups) {
   const found = new Map()
-  for (const g of groups) {
-    const first = found.get(g.name)
-    if (!first) found.set(g.name, g)
-    else Object.assign(first, { cpu: first.cpu + g.cpu, memory: first.memory + g.memory })
+  for (const group of groups) {
+    const first = found.get(group.name)
+    if (first) addGroup(first, group, { memory: true })
+    else found.set(group.name, group)
   }
   return [...found.values()]
 }
 
-export async function consumers({ limit = 6 } = {}) {
-  const processes = parseProcesses(await run('/bin/ps', ['-Awwo', 'pid=,ppid=,pgid=,pcpu=,rss=,command=']))
-  const cores = cpus().length || 1
-  const groups = groupProcesses(processes, await ownersOf(processes)).map((g) => ({ ...g, cpu: g.cpu / cores }))
-  // Wichtig ist, wer rechnet, und wer viel Speicher hält, auch wenn er gerade ruht.
-  const weight = (g) => g.cpu + (g.memory / totalmem()) * 100
-  const top = groups.sort((a, b) => weight(b) - weight(a)).slice(0, limit)
-  await namePlaces(top)
-  return sameNames(top).map(({ kind, name, session = null, detail, cpu, memory }) => ({
-    kind,
-    name,
-    session: session === name ? null : session,
-    detail: detail === name ? null : detail,
-    cpu: Math.round(cpu),
-    memory
-  }))
+/**
+ * Wer den Prozessor und wer den Arbeitsspeicher braucht, getrennt: Das sind oft verschiedene.
+ * `samples` sind die Messungen der letzten Minute, dieselben, aus denen die Gesamtauslastung stammt.
+ */
+export async function rank(samples, { cores = cpus().length || 1, limit = 5 } = {}) {
+  const seconds = samples.reduce((sum, sample) => sum + sample.seconds, 0) || 1
+  const total = new Map()
+  for (const [i, { groups }] of samples.entries()) {
+    const last = i === samples.length - 1
+    for (const group of groups) {
+      if (!total.has(group.key)) total.set(group.key, { ...group, cpu: 0, memory: 0, programs: new Map() })
+      addGroup(total.get(group.key), group, { memory: last })
+    }
+  }
+  const by = (field) => (a, b) => b[field] - a[field]
+  const all = [...total.values()]
+  // Nur wer oben stehen könnte, wird nachgeschlagen: Der Ordner eines fremden Prozesses kostet einen Aufruf.
+  await namePlaces([...new Set([...[...all].sort(by('cpu')).slice(0, 12), ...[...all].sort(by('memory')).slice(0, 12)])])
+  const named = sameNames(all)
+  const show = (group, field, value) => {
+    const session = group.session && group.session !== group.name ? group.session : null
+    const [detail] = [...group.programs].sort((a, b) => b[1][field] - a[1][field])[0] ?? []
+    return { kind: group.kind, name: group.name, session, detail: detail === group.name ? null : detail, ...value }
+  }
+  return {
+    byCpu: [...named]
+      .sort(by('cpu'))
+      .slice(0, limit)
+      .map((group) => show(group, 'cpu', { percent: Math.round((group.cpu / seconds / cores) * 100) }))
+      .filter((c) => c.percent >= 1),
+    byMemory: [...named]
+      .sort(by('memory'))
+      .slice(0, limit)
+      .map((group) => show(group, 'memory', { bytes: group.memory }))
+  }
 }
 
 /** Server, die seit Tagen laufen. Oft vergessen, und jeder hält einige hundert MB. */
@@ -262,57 +303,78 @@ export function staleServers(projects, now = Date.now()) {
 
 /* ---------- Beobachter im Hub ---------- */
 
-/** Misst im Takt und merkt sich die letzte Stunde. Prozesse werden nur gezählt, wenn jemand hinsieht. */
+/** Misst im Takt und merkt sich den Verlauf der letzten Stunde und die Verbraucher der letzten Minute. */
 export function createMonitor({ everyMs = SAMPLE_MS } = {}) {
-  let before = ticks()
+  let before = null
   let current = null
-  let shared = null
+  let ranking = null
+  let running = null
   const history = []
-  let onSample = null
+  const recent = []
 
-  async function sample() {
-    const now = ticks()
-    const cpu = busyBetween(before, now)
+  async function look() {
+    const at = Date.now()
+    const used = ticks()
+    const processes = parseProcesses(await run('/bin/ps', ['-Awwo', 'pid=,ppid=,pgid=,time=,rss=,command=']))
+    return { at, used, processes, times: new Map(processes.map((p) => [p.pid, p.time])) }
+  }
+
+  async function measure() {
+    const now = await look()
+    if (!before) return void (before = now)
+    const [memory, disks, owners] = await Promise.all([measureMemory(), measureDisks(loadRegistry().settings.roots ?? []), ownersOf(now.processes)])
+    recent.push({
+      seconds: (now.at - before.at) / 1000,
+      percent: busyBetween(before.used, now.used),
+      groups: groupProcesses(spentSince(now.processes, before.times), owners)
+    })
     before = now
-    const [memory, disks] = await Promise.all([measureMemory(), measureDisks(loadRegistry().settings.roots ?? [])])
-    history.push([Date.now(), cpu, memory.available])
+    while (recent.length > Math.max(1, Math.round(60_000 / everyMs))) recent.shift()
+    history.push([now.at, recent.at(-1).percent, memory.available])
     if (history.length > HISTORY_POINTS) history.shift()
-    const minute = history.slice(-Math.max(1, Math.round(60_000 / everyMs)))
-    const average = Math.round(minute.reduce((sum, point) => sum + point[1], 0) / minute.length)
-    current = { at: Date.now(), cpu: { percent: average, cores: cpus().length, load: loadavg()[0] }, memory, disks, ...assess({ cpu: average, memory, disks }) }
+    const percent = Math.round(recent.reduce((sum, r) => sum + r.percent * r.seconds, 0) / recent.reduce((sum, r) => sum + r.seconds, 0))
+    current = { at: now.at, cpu: { percent, cores: cpus().length, load: loadavg()[0] }, memory, disks, ...assess({ cpu: percent, memory, disks }) }
+    ranking = null
     return current
+  }
+  /** Zwei Messungen zugleich zählten dieselbe Zeit doppelt. */
+  const sample = () => (running ??= measure().finally(() => (running = null)))
+
+  async function read() {
+    while (!current) {
+      await sample()
+      if (!current) await new Promise((r) => setTimeout(r, Math.min(1000, everyMs)))
+    }
+    const { cpu, ...rest } = current
+    ranking ??= rank([...recent])
+    const { byCpu, byMemory } = await ranking
+    // Damit die Liste zur Gesamtzahl passt. Darin steckt auch, was zwischen zwei Messungen begann und endete.
+    const other = Math.max(0, cpu.percent - byCpu.reduce((sum, c) => sum + c.percent, 0))
+    return { ...rest, cpu: { ...cpu, other }, byCpu, byMemory, history }
   }
 
   let timer = null
+  let onSample = null
   const tick = async () => {
     try {
       const state = await sample()
-      await onSample?.(state)
+      // Nicht abwarten: Ein hängender Melder hielte sonst die Messung an.
+      if (state) onSample?.(state, read).catch((err) => console.error(`${timestamp()} devhub  Warnungen: ${err.message}`))
     } catch (err) {
       console.error(`${timestamp()} devhub  Systemwerte: ${err.message}`)
     }
-    if (timer !== undefined) timer = setTimeout(tick, everyMs).unref()
+    if (timer !== undefined) timer = setTimeout(tick, current ? everyMs : Math.min(1000, everyMs)).unref()
   }
 
   return {
     start(check) {
       onSample = check
-      // Der erste Wert braucht einen Abstand zum Start, sonst misst er nichts.
-      timer = setTimeout(tick, Math.min(1000, everyMs)).unref()
+      timer = setTimeout(tick, 0).unref()
     },
     stop() {
       clearTimeout(timer)
       timer = undefined
     },
-    /** Mehrere Oberflächen fragen zugleich: Die Prozessliste wird höchstens alle 5 Sekunden gelesen. */
-    async read() {
-      if (!shared || Date.now() > shared.until) shared = { until: Date.now() + 5000, list: consumers() }
-      const list = await shared.list.catch(() => [])
-      if (!current) {
-        await new Promise((r) => setTimeout(r, 400))
-        current ?? (await sample())
-      }
-      return { ...current, consumers: list, history }
-    }
+    read
   }
 }

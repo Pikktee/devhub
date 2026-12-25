@@ -11,7 +11,7 @@ process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'devhub-claude-'))
 process.env.DEVHUB_MIN_MEMORY = '0'
 delete process.env.HEAVY_SLOT_HELD
 
-const { assess, createMonitor, diskLevel, groupProcesses, memoryLevel, parseProcesses, programOf, staleServers } = await import('../src/system.js')
+const { assess, createMonitor, diskLevel, groupProcesses, memoryLevel, parseCpuTime, parseProcesses, programOf, rank, spentSince, staleServers } = await import('../src/system.js')
 const { parseMemory } = await import('../src/util/memory.js')
 const { createAlerts, deliver } = await import('../src/alerts.js')
 const { snapshot } = await import('../src/queue.js')
@@ -51,19 +51,38 @@ test('ordnet Prozesse dem zu, der sie gestartet hat', () => {
    40     1    40   5.0   1000 /usr/libexec/logd
    50     1    50   5.0   1000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
    60     1    60   5.0   1000 /opt/bin/irgendwas`)
-  const groups = groupProcesses(processes, {
+  const groups = groupProcesses(processes.map((p) => ({ ...p, cpu: p.time })), {
     owners: new Map([[11, { kind: 'session', name: 'Karten' }], [30, { kind: 'run', name: 'Film' }]]),
     groups: new Map([[20, { kind: 'server', name: 'Laden' }]])
   })
   const by = Object.fromEntries(groups.map((g) => [g.name, g]))
   assert.equal(by.Karten.cpu, 51)
-  assert.equal(by.Karten.detail, 'Google Chrome')
+  assert.deepEqual([...by.Karten.programs.keys()], ['claude', 'Google Chrome'])
   assert.equal(by.Laden.cpu, 30)
-  assert.equal(by.Film.detail, 'film.py')
+  assert.equal([...by.Film.programs.keys()][0], 'film.py')
   assert.equal(by['Google Chrome'].cpu, 5)
   assert.equal(by.macOS.kind, 'system')
   assert.equal(by.irgendwas.kind, 'other')
-  assert.doesNotMatch(JSON.stringify(groups), /geheim/)
+  assert.ok(![...groups].some((g) => [...g.programs.keys()].join().includes('geheim')))
+})
+
+test('rechnet Rechenzeit seit der letzten Messung aus', () => {
+  assert.equal(parseCpuTime('198:48.12'), 198 * 60 + 48.12)
+  assert.equal(parseCpuTime('2-01:00:00'), 2 * 86_400 + 3600)
+  const now = [{ pid: 1, time: 10 }, { pid: 2, time: 3 }, { pid: 3, time: 1 }]
+  // 2 ist neu, 3 hat eine wiederverwendete Nummer
+  assert.deepEqual(spentSince(now, new Map([[1, 4], [3, 50]])).map((p) => p.cpu), [6, 3, 1])
+})
+
+test('trennt Prozessor und Speicher und mittelt über dieselbe Minute', async () => {
+  const group = (name, cpu, memory) => ({ kind: 'session', name, key: name, cpu, memory, programs: new Map([['x', { cpu, memory }]]) })
+  const samples = [
+    { seconds: 15, groups: [group('Film', 75, 100), group('Studio', 0, 900)] },
+    { seconds: 15, groups: [group('Film', 15, 200), group('Studio', 3, 800)] }
+  ]
+  const { byCpu, byMemory } = await rank(samples, { cores: 10 })
+  assert.deepEqual(byCpu.map((c) => [c.name, c.percent]), [['Film', 30], ['Studio', 1]])
+  assert.deepEqual(byMemory.map((c) => [c.name, c.bytes]), [['Studio', 800], ['Film', 200]])
 })
 
 test('nennt das Skript, nicht den Vorspann und keine Argumente', () => {
@@ -88,7 +107,8 @@ test('misst diesen Rechner', async () => {
   assert.ok(state.cpu.percent >= 0 && state.cpu.percent <= 100)
   assert.ok(state.memory.available >= 0 && state.memory.available <= 100)
   assert.ok(state.disks[0].free > 0)
-  assert.ok(state.consumers.length && state.consumers.every((c) => typeof c.name === 'string'))
+  assert.ok(state.byMemory.length && [...state.byMemory, ...state.byCpu].every((c) => typeof c.name === 'string'))
+  assert.ok(state.byCpu.reduce((sum, c) => sum + c.percent, state.cpu.other) >= state.cpu.percent)
   assert.equal(state.history.length, 1)
 })
 
@@ -111,13 +131,14 @@ function alerts() {
     command: () => '/x',
     now: () => clock.now,
     file: join(mkdtempSync(join(tmpdir(), 'devhub-alerts-')), 'a.json'),
-    topConsumers: async () => [{ name: 'Film', memory: 4 * GB }],
     send: async (_command, alert) => {
       sent.push(alert)
       return { ok: !options.broken, problem: 'kaputt' }
     }
   }
-  return { sent, clock, options, check: createAlerts(options) }
+  const read = async () => ({ byMemory: [{ name: 'Film', bytes: 4 * GB }] })
+  const check = createAlerts(options)
+  return { sent, clock, options, check: (state) => check(state, read) }
 }
 const disk = (free) => ({ memory: calm, disks: [{ name: 'Interne Platte', total: 245 * GB, free: free * GB }] })
 

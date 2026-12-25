@@ -110,7 +110,7 @@ private struct ServerRow: View {
         default: "Gestoppt"
         }
         let since = server.since.map { " seit \($0.age())" } ?? ""
-        return server.foreign ? "\(text)\(since), nicht von devhub gestartet" : text + since
+        return server.foreign ? "Nicht von devhub gestartet, \(text.lowercased())\(since)" : text + since
     }
 
     private var color: Color {
@@ -160,7 +160,7 @@ private struct WorkRow<Actions: View>: View {
                 Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).lineLimit(2)
-                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 .help(help)
                 Spacer(minLength: 8)

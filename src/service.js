@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { hubLogFile, instance, launchAgentsDir, launchdLabel, logDir, repoRoot } from './paths.js'
-import { childPath } from './env.js'
+import { childPath, stableNode } from './env.js'
 import * as registryStore from './registry.js'
 
 export const plistFile = join(launchAgentsDir, `${launchdLabel}.plist`)
@@ -12,7 +12,7 @@ const escape = (value) =>
   String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function plistContent({ port }) {
-  const args = [process.execPath, join(repoRoot, 'bin', 'dev.js'), 'serve', '--port', String(port)]
+  const args = [stableNode(), join(repoRoot, 'bin', 'dev.js'), 'serve', '--port', String(port)]
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

@@ -149,7 +149,7 @@ test('öffnet nur auf der Tailscale-Adresse und nur, wenn eingeschaltet', async 
 
 test('zeigt den Zustand des Rechners nur gekoppelten Geräten und ohne den Benutzerordner', async (t) => {
   const { homedir } = await import('node:os')
-  const system = async () => ({ load: 'Ruhig', consumers: [{ kind: 'run', name: `render ${homedir()}/film`, cpu: 5, memory: 1 }], stale: [] })
+  const system = async () => ({ load: 'Ruhig', byCpu: [{ kind: 'run', name: `render ${homedir()}/film`, percent: 5 }], byMemory: [], stale: [] })
   const server = remote.createRemote({ overview: async () => ({}), forgetOverview() {}, system })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   t.after(() => new Promise((r) => server.close(r)))
@@ -163,5 +163,5 @@ test('zeigt den Zustand des Rechners nur gekoppelten Geräten und ohne den Benut
   const { token } = await pair.json()
   const answer = await (await fetch(`${base}/system`, { headers: { authorization: `Bearer ${token}` } })).json()
   assert.equal(answer.load, 'Ruhig')
-  assert.equal(answer.consumers[0].name, 'render ~/film')
+  assert.equal(answer.byCpu[0].name, 'render ~/film')
 })

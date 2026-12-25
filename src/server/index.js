@@ -1,10 +1,11 @@
 import http from 'node:http'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { instance, repoRoot } from '../paths.js'
 import { serveStatic } from '../http/files.js'
 import { forgetOverview, monitor, routes, sharedOverview, systemState } from './api.js'
 import { createAlerts } from '../alerts.js'
 import { keepRemote } from '../remote.js'
+import { trimLogs } from '../logs.js'
 import { timestamp } from '../util/fmt.js'
 
 const UI_DIR = join(repoRoot, 'ui')
@@ -78,36 +79,45 @@ function sendJson(res, status, payload) {
 }
 
 export function createHub() {
-  return http.createServer(async (req, res) => {
-    if (!hostAllowed(req) || !originAllowed(req)) {
-      return sendJson(res, 403, { error: 'Nur über localhost erreichbar' })
-    }
-    if (!writeAllowed(req)) {
-      return sendJson(res, 415, { error: 'Schreibende Anfragen nur mit Content-Type application/json' })
-    }
+  // Was hier durchfällt, beendete sonst den Hub: `/%` ist keine gültige Adresse, kommt aber vor.
+  return http.createServer((req, res) =>
+    handle(req, res).catch((err) => {
+      console.error(`${timestamp()} devhub  ${req.method} ${req.url}: ${err.message}`)
+      if (!res.headersSent) sendJson(res, err instanceof URIError || err.code === 'ERR_INVALID_URL' ? 400 : 500, { error: 'Diese Anfrage versteht der Hub nicht' })
+      else res.destroy()
+    })
+  )
+}
 
-    const url = new URL(req.url, 'http://localhost')
-    const path = url.pathname
+async function handle(req, res) {
+  if (!hostAllowed(req) || !originAllowed(req)) {
+    return sendJson(res, 403, { error: 'Nur über localhost erreichbar' })
+  }
+  if (!writeAllowed(req)) {
+    return sendJson(res, 415, { error: 'Schreibende Anfragen nur mit Content-Type application/json' })
+  }
 
-    if (path.startsWith('/api/')) {
-      const route = routes.find((r) => r.method === req.method && r.pattern.test(path))
-      if (!route) return sendJson(res, 404, { error: `Keine Route für ${req.method} ${path}` })
-      try {
-        const params = path.match(route.pattern).slice(1).map(decodeURIComponent)
-        const body = req.method === 'POST' ? await readBody(req) : {}
-        const result = await route.handler(req, params, url.searchParams, body).finally(() => {
-          // Wer gerade etwas geschaltet hat, will danach nicht den alten Stand sehen.
-          if (req.method !== 'GET') forgetOverview()
-        })
-        return sendJson(res, 200, result)
-      } catch (err) {
-        console.error(`${timestamp()} devhub  ${req.method} ${path}: ${err.message}`)
-        return sendJson(res, err.status ?? 500, { error: err.message })
-      }
+  const url = new URL(req.url, 'http://localhost')
+  const path = url.pathname
+
+  if (path.startsWith('/api/')) {
+    const route = routes.find((r) => r.method === req.method && r.pattern.test(path))
+    if (!route) return sendJson(res, 404, { error: `Keine Route für ${req.method} ${path}` })
+    try {
+      const params = path.match(route.pattern).slice(1).map(decodeURIComponent)
+      const body = req.method === 'POST' ? await readBody(req) : {}
+      const result = await route.handler(req, params, url.searchParams, body).finally(() => {
+        // Wer gerade etwas geschaltet hat, will danach nicht den alten Stand sehen.
+        if (req.method !== 'GET') forgetOverview()
+      })
+      return sendJson(res, 200, result)
+    } catch (err) {
+      console.error(`${timestamp()} devhub  ${req.method} ${path}: ${err.message}`)
+      return sendJson(res, err.status ?? 500, { error: err.message })
     }
+  }
 
-    return serveStatic(req, res, UI_DIR, { spa: true })
-  })
+  return serveStatic(req, res, UI_DIR, { spa: true })
 }
 
 export function startHub({ port }) {
@@ -127,6 +137,12 @@ export function startHub({ port }) {
       // Eine zweite Instanz zum Entwickeln meldete sonst alles doppelt.
       monitor.start(instance === 'default' ? createAlerts() : undefined)
       server.once('close', monitor.stop)
+      const trim = () => trimLogs().forEach(({ file, before }) => console.log(`${timestamp()} devhub  Log gekürzt: ${basename(file)} war ${Math.round(before / 1e6)} MB groß`))
+      if (instance === 'default') {
+        trim()
+        const trimmer = setInterval(trim, 60 * 60_000)
+        server.once('close', () => clearInterval(trimmer))
+      }
       resolvePromise(server)
     })
     for (const signal of ['SIGTERM', 'SIGINT']) {

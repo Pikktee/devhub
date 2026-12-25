@@ -107,11 +107,12 @@ export async function descendantsOf(pid) {
 }
 
 /** Startzeit eines Prozesses, wie `ps` sie sieht - zusammen mit der PID ein Ausweis. */
-export async function startTimeOf(pid) {
+export async function startTimeOf(pid, { TZ = 'UTC' } = {}) {
   if (!pid) return null
   try {
-    // Verglichen wird Text: In einer deutschen Shell hieße derselbe Zeitpunkt anders.
-    const env = { ...process.env, LC_ALL: 'C' }
+    // Verglichen wird Text: In einer deutschen Shell oder nach einer Reise hieße derselbe Zeitpunkt anders.
+    const env = { ...process.env, LC_ALL: 'C', TZ }
+    if (!TZ) delete env.TZ
     const { stdout } = await run('ps', ['-o', 'lstart=', '-p', String(pid)], { timeout: 5000, env })
     return stdout.trim() || null
   } catch {
@@ -130,7 +131,8 @@ export async function ownsGroup({ pgid, pid, started, port }) {
   if (!leader) return false
   if (started) {
     const now = await startTimeOf(leader)
-    if (now) return now === started
+    // Früher stand hier die Ortszeit. Solche Einträge gelten weiter, bis der Server neu startet.
+    if (now) return now === started || (await startTimeOf(leader, { TZ: null })) === started
   }
   if (!port) return false
   return (await listeningPortsOfGroup(leader)).includes(port)

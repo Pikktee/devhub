@@ -535,8 +535,11 @@ body::before {
 .verbraucher summary { padding: 9px 16px; cursor: pointer; font-size: 13px; color: var(--text-leise); }
 .verbraucher summary span { color: var(--text-still); }
 .verbraucher[open] summary span { display: none; }
-.verbraucher ul { list-style: none; margin: 0; padding: 0 16px 10px; }
-.verbraucher li { display: grid; grid-template-columns: minmax(0, 1fr) 4rem 5rem; gap: 12px; padding: 5px 0; font-size: 13px; }
+.verbraucher-listen { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 4px 32px; padding: 0 16px 12px; }
+.verbraucher h3 { margin: 4px 0; font-size: 12.5px; font-weight: 600; color: var(--text-leise); }
+.verbraucher ul { list-style: none; margin: 0; padding: 0; }
+.verbraucher li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 4px 0; font-size: 13px; }
+.verbraucher .wert-anteil { font-variant-numeric: tabular-nums; }
 .verbraucher .wer { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .verbraucher .wer b { font-weight: 550; }
 .verbraucher .wer span { margin-left: 8px; color: var(--text-still); }
@@ -989,6 +992,12 @@ a.knopf.github-aktion {
   font-family: var(--mono);
   max-width: min(42ch, 100%);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.veraltet {
+  position: sticky; top: 0; z-index: 60;
+  margin: 0; padding: 9px 16px;
+  background: var(--gelb-leise); color: var(--text);
+  font-size: 13px; text-align: center;
 }
 .hinweis-band {
   margin: 0 0 14px;

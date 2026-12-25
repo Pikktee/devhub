@@ -48,6 +48,21 @@ function composeFileIn(dir) {
   return COMPOSE_FILES.map((f) => join(dir, f)).find((f) => existsSync(f))
 }
 
+const lastPackage = new Map()
+/**
+ * Eine Sitzung schreibt gerade daran, oder ein Merge ist offen: Dann gilt der letzte lesbare Stand.
+ * Sonst nähme eine einzige kaputte Datei allen Projekten die Übersicht.
+ */
+function readPackage(file) {
+  try {
+    const pkg = readJson(file, null)
+    lastPackage.set(file, pkg)
+    return pkg
+  } catch {
+    return lastPackage.get(file) ?? null
+  }
+}
+
 function hasPythonMarkers(dir) {
   if (existsSync(join(dir, 'requirements.txt')) || existsSync(join(dir, 'pyproject.toml'))) return true
   try {
@@ -60,10 +75,10 @@ function hasPythonMarkers(dir) {
 /** Wo liegt das Startskript? Etliche Projekte haben es in `web/` oder `landing/`
  *  - die bestehenden launch.json belegen das mit ihren `--prefix`-Aufrufen. */
 function findNodeDir(dir) {
-  const rootPkg = readJson(join(dir, 'package.json'), null)
+  const rootPkg = readPackage(join(dir, 'package.json'))
   if (rootPkg?.scripts?.dev || rootPkg?.scripts?.start) return { dir, pkg: rootPkg, rel: '.' }
   for (const sub of SUBDIR_CANDIDATES) {
-    const pkg = readJson(join(dir, sub, 'package.json'), null)
+    const pkg = readPackage(join(dir, sub, 'package.json'))
     if (pkg?.scripts?.dev || pkg?.scripts?.start) return { dir: join(dir, sub), pkg, rel: sub }
   }
   return rootPkg ? { dir, pkg: rootPkg, rel: '.' } : null
@@ -227,7 +242,7 @@ function servePublicDir(scriptBody) {
 /** Node-API unter server/ (Maptale) oder uv-start neben web/ (Schnappster). */
 function inferApiSpec(dir, { network = false } = {}) {
   const bindEnv = network ? { HOST: BIND_ALL } : {}
-  const serverPkg = readJson(join(dir, 'server', 'package.json'), null)
+  const serverPkg = readPackage(join(dir, 'server', 'package.json'))
   if (serverPkg?.scripts?.dev || serverPkg?.scripts?.start) {
     const script = serverPkg.scripts.dev ? 'dev' : 'start'
     const pm = packageManagerFor(join(dir, 'server'))
@@ -464,7 +479,12 @@ function isScaffoldPackageName(name) {
 
 function titleFromDevJson(dir) {
   const file = findDevhubConfigFile(dir)
-  const raw = file ? readJson(file, null) : null
+  let raw = null
+  try {
+    raw = file ? readJson(file, null) : null
+  } catch {
+    /* Dass devhub.json kaputt ist, steht schon bei den Problemen des Projekts. */
+  }
   if (!raw || typeof raw !== 'object') return null
   for (const key of ['displayName', 'title']) {
     if (typeof raw[key] === 'string' && raw[key].trim()) return raw[key].trim()

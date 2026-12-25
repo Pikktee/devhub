@@ -273,7 +273,7 @@ Platz, bis seine Standardeingabe zugeht.
 
 `devhub system`, die Übersicht und die Menüleisten-App zeigen, wie es dem Rechner geht: Prozessor (Schnitt der
 letzten Minute), verfügbarer Arbeitsspeicher und freier Platz auf den Platten, auf denen Projekte liegen. Darunter
-steht, wer ihn beschäftigt. Prozesse werden dem zugeordnet, der sie gestartet hat: einem schweren Lauf, einem Server,
+steht getrennt, wer den Prozessor und wer den Arbeitsspeicher braucht. Prozesse werden dem zugeordnet, der sie gestartet hat: einem schweren Lauf, einem Server,
 einer Claude-Sitzung oder einer App. Statt `ffmpeg` steht da also der Name der Sitzung.
 
 Gemessen wird alle 15 Sekunden ohne Adminrechte. Der Verlauf der letzten Stunde liegt nur im Speicher des Hubs.
@@ -353,14 +353,18 @@ und ordnet die Sitzung über ihr Arbeitsverzeichnis einem Projekt oder Worktree 
 
 | Was | Wirkung |
 | --- | --- |
-| Statuszeile | `devhub ● läuft · Maptale · http://maptale.localhost:5123`, sonst der Startbefehl |
+| Band über der Eingabe | Adresse und Zustand der Server, bei Bedarf ein Knopf zum Starten |
+| Statuszeile | `devhub ● läuft`, dazu der eigene schwere Lauf: `Lauf wartet, 1 davor` |
 | Kontext fürs Modell | Die echten Adressen des Projekts, im Worktree der Hinweis auf `devhub up .` |
 | Startsperre | `npm run dev`, `vite`, `next dev` und Verwandte werden abgelehnt, mit dem richtigen Befehl als Antwort |
 | Port-Hinweis | Ein Befehl mit einem fremden `localhost`-Port bekommt einen Hinweis, wem der Port gehört |
-| `/devhub` | `up`, `down`, `restart`, `status`, `logs`, `open` direkt aus der Sitzung |
+| Schwere Läufe | Dauern volle Tests oder ein Bau länger als eine Minute, ohne in der Warteschlange zu stehen, folgt ein Hinweis. Der nächste gleiche Lauf der Sitzung muss über `devhub run` |
+| Belegte Testgeräte | Hinweis, wenn `adb` oder `devicectl` ein Gerät anfasst, das eine andere Sitzung belegt hat |
+| `/devhub` | `up`, `down`, `restart`, `status`, `logs`, `open` für das Projekt, `queue`, `system`, `devices` für den Rechner |
 | Tool `mcp__devhub__logs` | Die letzten Fehlerzeilen aller Prozesse |
 
-Antwortet kein Hub, bleibt der Mod stumm und sperrt nichts. Wer statt des Mods
+Die Sperre liest den Befehl wie eine Shell: Steht ein Startbefehl nur in einer Commit-Nachricht, einer Suche
+oder einer geschriebenen Datei, passiert nichts. Antwortet kein Hub, bleibt der Mod stumm und sperrt nichts. Wer statt des Mods
 den älteren Bash-Hook möchte: `devhub sync --global --ohne-mod --hook`.
 
 Für Cursor installiert `setup` einen Skill nach `~/.cursor/skills/devhub/`

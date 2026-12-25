@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
 import { load as loadRegistry } from './registry.js'
-import { consumers, diskLevel, gigabytes, memoryLevel } from './system.js'
+import { diskLevel, gigabytes, memoryLevel } from './system.js'
 import { timestamp } from './util/fmt.js'
 import { readJson, writeJson } from './util/json.js'
 
@@ -24,7 +24,8 @@ export function deliver(command, alert) {
     let problem = ''
     child.stderr.on('data', (chunk) => (problem = (problem + chunk).slice(-500)))
     child.once('error', (err) => resolve({ ok: false, problem: err.message }))
-    child.once('close', (code) => resolve({ ok: code === 0, problem: problem.trim() || `Code ${code}` }))
+    // `exit`, nicht `close`: Lässt das Programm etwas im Hintergrund laufen, käme `close` nie.
+    child.once('exit', (code) => resolve({ ok: code === 0, problem: problem.trim() || `Code ${code}` }))
     child.stdin.on('error', () => {})
     child.stdin.end(`${JSON.stringify(alert)}\n`)
   })
@@ -33,7 +34,6 @@ export function deliver(command, alert) {
 export function createAlerts({
   command = () => loadRegistry().settings.alertCommand,
   send = deliver,
-  topConsumers = consumers,
   now = Date.now,
   file = alertsFile
 } = {}) {
@@ -52,7 +52,7 @@ export function createAlerts({
     writeJson(file, state)
   }
 
-  return async function check({ disks, memory }) {
+  async function check({ disks, memory }, read) {
     const low = memoryLevel(memory)
     lowSince = low === 'ok' ? null : (lowSince ?? now())
     if (!command() || now() < retryAt) return
@@ -83,16 +83,19 @@ export function createAlerts({
     // Kurze Engpässe beim Bauen sind normal und gehen von selbst vorbei.
     const lasting = lowSince !== null && now() - lowSince >= MEMORY_PATIENCE_MS
     if (lasting && now() - (state.memory?.at ?? 0) >= MEMORY_AGAIN_MS) {
-      const [first, ...others] = [...(await topConsumers())].sort((a, b) => b.memory - a.memory).slice(0, 3)
+      const [first, ...others] = (await read()).byMemory.slice(0, 3)
       await raise(state, 'memory', { level: low, at: now() }, {
         level: low,
         title: 'Arbeitsspeicher ist knapp',
         text: `Seit mindestens 5 Minuten sind nur noch ${memory.available} % verfügbar.${first ? ` Am meisten braucht „${first.name}“.` : ''}`,
         values: Object.fromEntries([
           ['Verfügbar', `${memory.available} %`],
-          ...[first, ...others].filter(Boolean).map((c) => [c.name, gigabytes(c.memory, 1)])
+          ...[first, ...others].filter(Boolean).map((c) => [c.name, gigabytes(c.bytes, 1)])
         ])
       })
     }
   }
+
+  let checking = null
+  return (state, read) => (checking ??= check(state, read).finally(() => (checking = null)))
 }

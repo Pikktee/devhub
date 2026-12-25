@@ -34,7 +34,9 @@ export function startProcess({ spec, cwd, port, vars, logFile }) {
     stdio: ['ignore', fd, fd]
   })
 
-  if (!child.pid) throw new Error(`Prozess "${spec.name}" konnte nicht gestartet werden`)
+  // Fehlt das Programm, kommt das auch als Ereignis. Ohne Empfänger beendete es den ganzen Hub.
+  child.on('error', () => {})
+  if (!child.pid) throw new Error(`Prozess "${spec.name}" konnte nicht gestartet werden: ${cmd[0]} nicht gefunden oder nicht ausführbar`)
   child.unref()
   logLine(fd, `PID ${child.pid} · Gruppe ${child.pid}`)
 

@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stableNode } from '../env.js'
 import { home } from '../paths.js'
 import { parseLocked, parsePanelPower } from './parse.js'
 import { adbPath, run, scrcpyPath, shell } from './tools.js'
@@ -63,7 +64,7 @@ export async function displayOff(device) {
   if (!(await keeperPid(device.id))) {
     mkdirSync(KEEPER_DIR, { recursive: true })
     const log = openSync(fileFor(device.id, 'log'), 'w')
-    const keeper = spawn(process.execPath, [KEEPER, device.serial, device.id], {
+    const keeper = spawn(stableNode(), [KEEPER, device.serial, device.id], {
       detached: true,
       stdio: ['ignore', log, log],
       env: { ...process.env, ADB: adbPath(), SCRCPY: scrcpyPath() }

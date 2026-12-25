@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { logDir, repoRoot, stateDir } from './paths.js'
+import { stableNode } from './env.js'
 import * as registryStore from './registry.js'
 import * as stateStore from './state.js'
 import { describeProject, projectNameForPath, resolveProject } from './discovery.js'
@@ -9,6 +10,7 @@ import { listWorktrees } from './git.js'
 import { copyWorktreeData, missingPreparation } from './worktree.js'
 import { bindHostFor, networkHostFor } from './net.js'
 import { isAlive, listenerOn, listeningPortsOfGroup, memoryOfGroup, ownsGroup, probePort, startTimeOf } from './probe.js'
+import { tailLog } from './logs.js'
 import { logLine, openLog, startProcess, stopGroup } from './runners/process.js'
 import { composeDown, composeServices, composeUp, dockerAvailable } from './runners/compose.js'
 
@@ -90,14 +92,6 @@ async function noteNetwork(proc, host, fd) {
       ? `im Netz erreichbar unter ${proc.networkUrl}`
       : `nur lokal erreichbar - lauscht nicht auf ${host} (Startkommando ohne Host-Bindung?)`
   )
-}
-
-export function tailLog(file, lines = 12) {
-  try {
-    return readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-lines)
-  } catch {
-    return []
-  }
 }
 
 /** Backend vor Frontend starten - Login braucht die API, sobald die UI offen ist. */
@@ -205,6 +199,9 @@ async function upUnlocked(name, { profile = 'default', registry = registryStore.
             `${listener?.pid ? ` (PID ${listener.pid})` : ''} - der Hub startet nichts auf einer fremden Nummer`
         )
       }
+      // Lebt noch, antwortet aber nicht: `tsx watch` etwa wartet nach einem Absturz auf die nächste Änderung
+      // und käme dann neben dem neuen Server wieder hoch.
+      if (previous?.pgid && (await ownsGroup(previous))) await stopGroup(previous.pgid)
 
       const cwd = resolve(project.path, spec.cwd ?? '.')
       if (!existsSync(cwd)) throw new Error(`Arbeitsverzeichnis ${cwd} existiert nicht`)
@@ -223,7 +220,7 @@ async function upUnlocked(name, { profile = 'default', registry = registryStore.
         spec.runner === 'static'
           ? {
               ...spec,
-              cmd: [process.execPath, join(repoRoot, 'bin', 'static-serve.js'), resolve(project.path, spec.dir ?? '.'), '{port}']
+              cmd: [stableNode(), join(repoRoot, 'bin', 'static-serve.js'), resolve(project.path, spec.dir ?? '.'), '{port}']
             }
           : spec
 
@@ -317,6 +314,7 @@ async function downUnlocked(name, { profile = 'default', registry = registryStor
   const project = describeProject(registry, name)
   const stopped = []
   const remaining = []
+  const unclear = []
 
   for (const proc of recorded?.processes ?? []) {
     if (proc.runner === 'compose') {
@@ -325,6 +323,12 @@ async function downUnlocked(name, { profile = 'default', registry = registryStor
       continue
     }
     if (!(await ownsGroup(proc))) {
+      // `ps` antwortet unter Last manchmal nicht. Dann lieber vermerkt lassen, als den Server zu vergessen.
+      if (isAlive(proc.pgid ?? proc.pid) && !(await startTimeOf(proc.pgid ?? proc.pid))) {
+        unclear.push(proc)
+        remaining.push(`${proc.name}: ließ sich gerade nicht prüfen und läuft weiter - bitte noch einmal stoppen`)
+        continue
+      }
       // Vermerkt, aber nicht mehr unsere Gruppe (Neustart, PID neu vergeben): nur austragen.
       if (isAlive(proc.pgid ?? proc.pid)) remaining.push(`${proc.name}: Gruppe ${proc.pgid ?? proc.pid} gehört nicht mehr zu devhub - nicht beendet`)
       continue
@@ -341,7 +345,8 @@ async function downUnlocked(name, { profile = 'default', registry = registryStor
     }
   }
 
-  stateStore.drop(name, profile)
+  if (unclear.length) stateStore.put(name, profile, { ...recorded, processes: unclear })
+  else stateStore.drop(name, profile)
   return { ok: remaining.length === 0, project: name, profile, stopped, warnings: remaining, known: Boolean(recorded), path: project?.path }
 }
 
@@ -371,7 +376,7 @@ export async function sinceOf({ state, startedAt, processes }) {
   if (!port) return null
   const known = foreignSince.get(port)
   if (known && Date.now() < known.until) return known.since
-  const started = new Date((await startTimeOf((await listenerOn(port))?.pid)) ?? NaN)
+  const started = new Date(`${await startTimeOf((await listenerOn(port))?.pid)} UTC`)
   const since = Number.isNaN(started.getTime()) ? null : started.toISOString()
   foreignSince.set(port, { since, until: Date.now() + 60_000 })
   return since

@@ -818,13 +818,13 @@ async function frageSlotEntfernen(projektName) {
   }
 
   return frageBestaetigung({
-    titel: `Slot von „${projektName}“ entfernen?`,
-    text: 'Der Slot bleibt gesperrt und wird nicht neu vergeben.',
+    titel: `„${projektName}“ aus devhub entfernen?`,
+    text: 'Die Portnummern bleiben reserviert und gehen an kein anderes Projekt.',
     liste: [
       'Lokale Dateien (Cursor-Regel, launch.json) werden entfernt; ein alter AGENTS.md-Block ebenfalls',
       'Der Dev-Server wird weder gestartet noch gestoppt'
     ],
-    okLabel: 'Slot entfernen',
+    okLabel: 'Entfernen',
     gefahr: true,
     mitClean: true,
     cleanHint
@@ -947,7 +947,7 @@ function speicherSummeVon(profil) {
 
 /** Zustandstext für laufende Zeilen - Laufzeit und RAM als zwei Maßzahlen. */
 function metaLaufend(profil) {
-  return [dauer(profil.startedAt), speicher(speicherSummeVon(profil))].filter(Boolean).join(' · ')
+  return [profil.state === 'teilweise' ? 'teilweise' : '', dauer(profil.startedAt), speicher(speicherSummeVon(profil))].filter(Boolean).join(' · ')
 }
 
 const punktKlasse = (state) =>
@@ -977,7 +977,7 @@ function nameHtml(projekt, extraSub = '', { title } = {}) {
     : ` title="${h(ordnerGleich ? projekt.path : `${titel} · ${projekt.name}`)}"`
   return `<span class="name">
     <span class="name-text">
-      <a data-aktion="detail" data-projekt="${h(projekt.name)}"${titleAttr}>${h(titel)}</a>
+      <a href="/projekt/${encodeURIComponent(projekt.name)}" data-aktion="detail" data-projekt="${h(projekt.name)}"${titleAttr}>${h(titel)}</a>
       ${ordner}${extraSub}
     </span>
   </span>`
@@ -1013,11 +1013,15 @@ const iconExtern = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><pa
 const iconFinder = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 3.5A1.75 1.75 0 0 1 4.5 1.75h2.38c.36 0 .7.14.95.39l1.03 1.03c.1.1.23.15.37.15h2.27A1.75 1.75 0 0 1 13.25 5.07v7.18A1.75 1.75 0 0 1 11.5 14H4.5A1.75 1.75 0 0 1 2.75 12.25V3.5Zm1.5 0v8.75h7.25V5.07H8.78a1.75 1.75 0 0 1-1.24-.51L6.51 3.5H4.25Z"/></svg>`
 
 /** Primäre Power-Aktion links am Status - Start/Stop als Symbol, Slot als Plus. */
+const istFremd = (profil) => profil.processes.some((p) => p.foreign)
+
 function powerKnopfHtml(projekt, profil) {
   if (!projekt.adopted) {
-    return `<button type="button" class="knopf symbol aufnehmen" data-aktion="aufnehmen" data-projekt="${h(projekt.name)}" title="Slot vergeben und Agent-Dateien schreiben" aria-label="Slot für ${h(projekt.name)} vergeben">${iconPlus}</button>`
+    return `<button type="button" class="knopf symbol aufnehmen" data-aktion="aufnehmen" data-projekt="${h(projekt.name)}" title="Aufnehmen: fester Port und Agent-Dateien" aria-label="${h(projekt.name)} aufnehmen">${iconPlus}</button>`
   }
   const laeuft = profil.state === 'läuft' || profil.state === 'teilweise'
+  // Der Hub beendet nur, was ihm gehört. Ein Knopf, der dann nur ablehnt, hilft niemandem.
+  if (istFremd(profil)) return ''
   if (laeuft) {
     return `<button type="button" class="knopf symbol stopp" data-aktion="stopp" data-projekt="${h(projekt.name)}" data-profil="${h(profil.profile)}" title="Stoppen" aria-label="${h(anzeigeName(projekt))} stoppen">${iconStop}</button>`
   }
@@ -1128,18 +1132,18 @@ function zeileHtml(projekt, profil) {
     profil.processes.find((p) => p.role === 'frontend') ?? profil.processes[0]
   const adresse = haupt?.url
   const einstiege = haupt ? einstiegeVon(haupt) : []
-  const konflikt = profil.processes.some((p) => p.foreign)
+  const konflikt = istFremd(profil)
 
   const zustandText = laeuft
     ? metaLaufend(profil)
     : projekt.adopted
       ? 'gestoppt'
-      : 'kein Slot'
+      : 'nicht aufgenommen'
 
   const menu = zeilenMenu(projekt, {
     profil,
     mitLog: projekt.adopted,
-    mitNeu: laeuft,
+    mitNeu: laeuft && !konflikt,
     mitAnsehen: true
   })
 
@@ -1153,7 +1157,7 @@ function zeileHtml(projekt, profil) {
     .join(' · ')
 
   const hinweis = konflikt
-    ? `<span class="hinweis">Ein fremder Prozess belegt ${h(profil.processes.filter((p) => p.foreign).map((p) => p.port).join(', '))} - der Hub hat ihn nicht gestartet.</span>`
+    ? `<span class="hinweis">Ein fremder Prozess belegt ${h(profil.processes.filter((p) => p.foreign).map((p) => p.port).join(', '))} - devhub hat ihn nicht gestartet und kann ihn deshalb nicht beenden.</span>`
     : ''
 
   // Mit Einstiegen: Labels als Adresse (klickbar), Basis nur als Tooltip.
@@ -1171,10 +1175,11 @@ function zeileHtml(projekt, profil) {
 
   // Worktree-Instanzen stehen eingerückt unter ihrem Projekt (die API liefert sie direkt dahinter).
   const klassen = ['zeile', konflikt ? 'warnung' : '', projekt.worktree ? 'worktree' : ''].filter(Boolean).join(' ')
+  const sitzung = projekt.sessionTitle ? `<span class="sub" title="Claude-Sitzung">${h(projekt.sessionTitle)}</span>` : ''
   return `<div class="${klassen}" data-projekt="${h(projekt.name)}" data-profil="${h(profil.profile)}">
     <span class="${konflikt ? 'punkt warnung' : punktKlasse(profil.state)}"></span>
     <span class="power">${powerKnopfHtml(projekt, profil)}</span>
-    ${nameHtml(projekt, '', { title: nameTitel || undefined })}
+    ${nameHtml(projekt, sitzung, { title: nameTitel || undefined })}
     ${adrHtml}
     <span class="meta">${h(zustandText)}</span>
     <span class="aktionen">${menu}</span>
@@ -1228,7 +1233,7 @@ function rendereFuss() {
   fuss.innerHTML = [
     teil(`<span class="fuss-host" title="Hub-Adresse">${h(location.host)}</span>`),
     teil(`<b>${s.total}</b> Projekte`),
-    teil(`<b>${s.adopted}</b> mit Slot`),
+    teil(`<b>${s.adopted}</b> aufgenommen`),
     s.worktrees ? teil(`<b>${s.worktrees}</b> Worktree${s.worktrees === 1 ? '' : 's'}`) : '',
     teil(`<b>${s.running}</b> laufen`),
     s.memory ? teil(`<b>${speicher(s.memory)}</b>`) : '',
@@ -1236,7 +1241,7 @@ function rendereFuss() {
       ? teil(`<b>${s.conflicts}</b> Konflikt${s.conflicts === 1 ? '' : 'e'}`, true)
       : '',
     teil(
-      `launchd <b>${daten.hub.service.loaded ? 'aktiv' : 'aus'}</b>`,
+      `Autostart <b>${daten.hub.service.loaded ? 'an' : 'aus'}</b>`,
       !daten.hub.service.loaded
     )
   ]
@@ -1269,7 +1274,7 @@ function kandidatenAufklappHtml(kandidaten, ohneStart = []) {
 
   const n = kandidaten.length + ohneStart.length
   const zu =
-    n === 1 ? '1 Projekt ohne Slot anzeigen' : `${n} Projekte ohne Slot anzeigen`
+    n === 1 ? '1 weiteres Projekt anzeigen' : `${n} weitere Projekte anzeigen`
 
   return `<details class="kandidaten" data-gruppe="kein-port"${offen ? ' open' : ''}>
     <summary>
@@ -1299,7 +1304,7 @@ function kurveHtml(verlauf, spalte) {
 function rendereRechner(daten) {
   const el = $('#rechner')
   if (!el) return
-  const { cpu, memory, disks, load, busy, problems, consumers, history, stale } = daten
+  const { cpu, memory, disks, load, busy, problems, byCpu, byMemory, history, stale } = daten
   const stufe = (typ, name = '') => problems.find((p) => p.kind === typ && p.text.startsWith(name))?.level ?? ''
   const wert = (titel, zahl, zusatz, bild, klasse = '') => `<div class="wert ${klasse}">
     <span class="wert-titel">${h(titel)}</span>
@@ -1307,10 +1312,10 @@ function rendereRechner(daten) {
     <span class="wert-zusatz">${h(zusatz)}</span>${bild}
   </div>`
   const balken = (anteil) => `<span class="balken" aria-hidden="true"><i style="width:${Math.round(anteil * 100)}%"></i></span>`
-  const zeile = (c) => `<li>
-    <span class="wer"><b>${h(c.name)}</b>${[c.session, c.detail].filter(Boolean).map((t) => `<span>${h(t)}</span>`).join('')}</span>
-    <span class="wert-cpu">${c.cpu} %</span><span class="wert-ram">${h(speicher(c.memory))}</span>
+  const zeile = (name, zusatz, zahl) => `<li>
+    <span class="wer"><b>${h(name)}</b>${zusatz.filter(Boolean).map((t) => `<span>${h(t)}</span>`).join('')}</span><span class="wert-anteil">${h(zahl)}</span>
   </li>`
+  const liste = (titel, zeilen) => `<div><h3>${h(titel)}</h3><ul>${zeilen.join('')}</ul></div>`
   const alt = (s) => `<div class="vergessen">
     <span><b>${h(s.session ?? s.title)}</b> läuft seit ${dauer(s.since).replace(' d', ' Tagen')}${s.memory ? ` und hält ${speicher(s.memory)}` : ''}</span>
     <button type="button" class="knopf leise" data-aktion="stopp" data-projekt="${h(s.name)}" data-profil="${h(s.profile)}">Stoppen</button>
@@ -1325,8 +1330,14 @@ function rendereRechner(daten) {
     ${disks.map((d) => wert(d.name, `${giga(d.free)} frei`, `von ${giga(d.total)}`, balken(1 - d.free / d.total), stufe('disk', d.name))).join('')}
   </div>
   <details class="verbraucher"${zustand.rechnerOffen ? ' open' : ''}>
-    <summary>Wer beschäftigt ihn? <span>${h(consumers.slice(0, 2).map((c) => c.name).join(', '))}</span></summary>
-    <ul>${consumers.map(zeile).join('')}</ul>
+    <summary>Wer braucht was? <span>${h(byCpu.slice(0, 2).map((c) => `${c.name} ${c.percent} % Prozessor`).join(', '))}</span></summary>
+    <div class="verbraucher-listen">
+      ${liste(`Prozessor: ${cpu.percent} % belegt`, [
+        ...byCpu.map((c) => zeile(c.name, [c.session, c.detail], `${c.percent} %`)),
+        zeile('Übriges', ['kurze Befehle, kleine Programme, Systemkern'], `${cpu.other} %`)
+      ])}
+      ${liste('Arbeitsspeicher: die größten', byMemory.map((c) => zeile(c.name, [c.session, c.detail], speicher(c.bytes))))}
+    </div>
   </details>
   ${stale.map(alt).join('')}`
   if (html === zustand.rechnerHtml) return
@@ -1357,16 +1368,17 @@ function rendereWarteschlange() {
   // Ein offenes Menü ginge beim Neuzeichnen zu.
   if (!el || el.querySelector('details.menu[open]')) return
   const { running = [], waiting = [] } = zustand.daten?.queue ?? {}
+  const laufName = (t) => t.label.replace(` in ${t.cwd}`, '').replace(/^(ba|z)?sh -l?c /, '')
   const zeile = (t, platz) => `<div class="zeile">
     <span class="punkt${t.startedAt ? ' laeuft' : ''}"></span>
     <span class="power">${
       platz > 1
-        ? `<button type="button" class="knopf symbol" data-aktion="vorziehen" data-projekt="${h(t.id)}" title="Als Nächstes starten" aria-label="${h(t.label)} vorziehen">${iconVor}</button>`
+        ? `<button type="button" class="knopf symbol" data-aktion="vorziehen" data-projekt="${h(t.id)}" title="Als Nächstes starten" aria-label="${h(t.sessionTitle ?? laufName(t))} vorziehen">${iconVor}</button>`
         : ''
     }</span>
-    <span class="name"><span class="name-text"><span title="${h(t.label)}">${h(t.label)}</span></span></span>
+    <span class="name"><span class="name-text"><span title="${h(t.label)}">${h(t.sessionTitle ?? laufName(t))}</span>${t.sessionTitle ? `<span class="sub" title="${h(t.label)}">${h(laufName(t))}</span>` : ''}</span></span>
     <span class="adr aus" title="${h(t.cwd)}">${h(t.cwd.split('/').slice(-2).join('/'))}</span>
-    <span class="meta">${t.startedAt ? `läuft ${dauer(t.startedAt)}` : `${t.waitsFor === 'memory' ? 'wartet auf Speicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
+    <span class="meta">${t.startedAt ? `läuft ${dauer(t.startedAt)}` : `${t.waitsFor === 'memory' ? 'wartet auf Arbeitsspeicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
     <span class="aktionen">${
       t.startedAt ? aktionenMenu([menuKnopf('Platz freigeben', { aktion: 'platz-frei', projekt: t.id })]) : ''
     }</span>
@@ -1420,7 +1432,7 @@ function rendereUebersicht() {
     $('#liste').innerHTML =
       listeKopfHtml() +
       `<div class="liste-intro">
-        <strong>Noch keine Projekte mit Slot</strong>
+        <strong>Noch kein Projekt aufgenommen</strong>
         <p>Nimm ein Projekt auf, damit es hier mit festem Port erscheint. Kandidaten findest du darunter - oder öffne die Befehlspalette mit ⌘K.</p>
       </div>`
   } else {
@@ -1469,7 +1481,7 @@ function detailMenu(projekt, profil) {
         ? menuKnopf('Daten aus dem Hauptprojekt kopieren…', { aktion: 'worktree-daten', projekt: projekt.name })
         : `<button type="button" class="menu-eintrag" role="menuitem" disabled title="In devhub.json des Hauptprojekts ist unter worktree.daten nichts eingetragen">Daten kopieren (nichts festgelegt)</button>`
     ]
-    if (profil) verwaltung.push(menuKnopf('Neu starten', { aktion: 'neu', projekt: projekt.name, profil: profil.profile }))
+    if (profil && !istFremd(profil)) verwaltung.push(menuKnopf('Neu starten', { aktion: 'neu', projekt: projekt.name, profil: profil.profile }))
     const gefahr = [menuKnopf('Worktree-Platz freigeben…', { aktion: 'worktree-freigeben', projekt: projekt.name }, { gefahr: true })]
     return aktionenMenu([ort, verwaltung, gefahr])
   }
@@ -1479,7 +1491,7 @@ function detailMenu(projekt, profil) {
     verwaltung.push(
       menuKnopf('Agent-Dateien syncen', { aktion: 'sync-projekt', projekt: projekt.name })
     )
-    if (profil) {
+    if (profil && !istFremd(profil)) {
       verwaltung.push(
         menuKnopf('Neu starten', {
           aktion: 'neu',
@@ -1491,7 +1503,7 @@ function detailMenu(projekt, profil) {
   }
 
   const gefahr = projekt.adopted
-    ? [menuKnopf('Slot entfernen…', { aktion: 'vergessen', projekt: projekt.name }, { gefahr: true })]
+    ? [menuKnopf('Aus devhub entfernen…', { aktion: 'vergessen', projekt: projekt.name }, { gefahr: true })]
     : []
 
   return aktionenMenu([ort, verwaltung, gefahr])
@@ -1500,8 +1512,9 @@ function detailMenu(projekt, profil) {
 function primaerAktionHtml(projekt, profil) {
   // Detailansicht: Text bleibt lesbarer als reine Symbole.
   if (!projekt.adopted) {
-    return `<button class="knopf primaer" data-aktion="aufnehmen" data-projekt="${h(projekt.name)}" title="Vergibt einen festen Port und schreibt die Agent-Dateien">Slot vergeben</button>`
+    return `<button class="knopf primaer" data-aktion="aufnehmen" data-projekt="${h(projekt.name)}" title="Vergibt einen festen Port und schreibt die Agent-Dateien">Aufnehmen</button>`
   }
+  if (istFremd(profil)) return ''
   if (profil.state === 'läuft' || profil.state === 'teilweise') {
     return `<button class="knopf gefahr fest" data-aktion="stopp" data-projekt="${h(projekt.name)}" data-profil="${h(profil.profile)}">Stoppen</button>`
   }
@@ -1584,7 +1597,7 @@ function profilKarteHtml(projekt, profil, { haupt = false } = {}) {
           ? ''
           : `<span class="aktionen">${primaerAktionHtml(projekt, profil)}${
               projekt.adopted
-                ? `<button class="knopf leise" data-aktion="neu" data-projekt="${h(projekt.name)}" data-profil="${h(profil.profile)}">Neu</button>`
+                ? `<button class="knopf leise" data-aktion="neu" data-projekt="${h(projekt.name)}" data-profil="${h(profil.profile)}">Neu starten</button>`
                 : ''
             }</span>`
       }
@@ -1725,7 +1738,7 @@ function rendereDetail() {
       ? `<span class="marke-typ">Slot ${projekt.slot}${Object.entries(projekt.profileSlots ?? {})
           .map(([p, s]) => ` · ${p} ${s}`)
           .join('')}</span>`
-      : '<span class="marke-typ">kein Slot</span>',
+      : '<span class="marke-typ">nicht aufgenommen</span>',
     githubHtml(projekt, { kurz: true })
   ]
     .filter(Boolean)
@@ -1859,6 +1872,8 @@ async function rendereLog({ ruhig = false } = {}) {
       return
     }
     zustand.logSignatur = signatur
+    const vorher = ruhig ? $('#log-inhalt') : null
+    const [oben, links] = [vorher?.scrollTop ?? 0, vorher?.scrollLeft ?? 0]
 
     const chips = daten.processes
       .map(
@@ -1895,10 +1910,16 @@ async function rendereLog({ ruhig = false } = {}) {
           ? faerbeLog(daten.lines)
           : '<span class="z">Noch keine Ausgabe - dieser Prozess wurde vom Hub noch nicht gestartet.</span>'
       }</pre>`
-    if (zustand.log.folgen) {
-      const pre = $('#log-inhalt')
-      pre.scrollTop = pre.scrollHeight
-    }
+    const pre = $('#log-inhalt')
+    pre.scrollLeft = links
+    pre.scrollTop = zustand.log.folgen ? pre.scrollHeight : oben
+    // Wer hochscrollt, will lesen. Unten angekommen geht es wieder mit.
+    pre.addEventListener('scroll', () => {
+      const unten = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24
+      if (unten === zustand.log.folgen) return
+      zustand.log.folgen = unten
+      $('#folgen').checked = unten
+    })
   } catch (err) {
     $('#log').innerHTML = `<div class="leer">${h(err.message)}</div>`
   }
@@ -2454,6 +2475,8 @@ async function laden({ ohneRoute = false, ruhig = false, erzwingen = false } = {
     if (zustand.ansicht === 'uebersicht') ladeRechner()
     const daten = await api('/api/overview?memory=1')
     zustand.daten = daten
+    zustand.standVon = new Date()
+    zeigeVeraltet(false)
     rendereWarteschlange()
 
     const listeNeu = listenSignaturVon(daten)
@@ -2492,6 +2515,7 @@ async function laden({ ohneRoute = false, ruhig = false, erzwingen = false } = {
     if (zustand.ansicht === 'detail') rendereDetail()
   } catch (err) {
     if (!ruhig) zeigeFehler(`Hub antwortet nicht: ${err.message}`)
+    zeigeVeraltet(true)
   } finally {
     zustand.ladenLaufend = false
     const erneut = zustand.ladenErneut
@@ -2500,6 +2524,16 @@ async function laden({ ohneRoute = false, ruhig = false, erzwingen = false } = {
       await laden({ ...erneut, erzwingen: true })
     }
   }
+}
+
+/** Ohne den Hinweis sähe eine stehengebliebene Übersicht aus wie eine aktuelle. */
+function zeigeVeraltet(an) {
+  const el = $('#veraltet')
+  el.hidden = !an
+  if (an && zustand.standVon) {
+    const uhrzeit = zustand.standVon.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+    el.textContent = `devhub antwortet nicht. Stand von ${uhrzeit}, es wird weiter versucht.`
+  } else if (an) el.textContent = 'devhub antwortet nicht. Es wird weiter versucht.'
 }
 
 function stoppePolling() {
@@ -2787,7 +2821,7 @@ function baueProjektAktionen(projekt) {
   if (!projekt.adopted && projekt.profiles.length) {
     push({
       id: `projekt:${ordner}:aufnehmen`,
-      label: 'Slot vergeben',
+      label: 'Aufnehmen',
       hint: gruppe,
       meta: 'aufnehmen',
       gruppe: 'Aktionen',
@@ -2964,7 +2998,7 @@ function baueProjektAktionen(projekt) {
     })
     push({
       id: `projekt:${ordner}:vergessen`,
-      label: 'Slot entfernen…',
+      label: 'Aus devhub entfernen…',
       hint: gruppe,
       meta: projekt.slot != null ? `Slot ${projekt.slot}` : 'slot',
       gruppe: 'Aktionen',
@@ -3292,7 +3326,7 @@ async function aktionAusfuehren(aktion, kontext = {}, knopf = null) {
       return handle(knopf, async () => {
         await api(`/api/projects/${encodeURIComponent(projekt)}/adopt`, { method: 'POST', body: '{}' })
         const ergebnis = await api('/api/sync', { method: 'POST', body: JSON.stringify({ project: projekt }) })
-        zeigeSyncBericht(ergebnis, { titel: `Slot vergeben · Agent-Dateien für ${projekt}` })
+        zeigeSyncBericht(ergebnis, { titel: `Aufgenommen · Agent-Dateien für ${projekt}` })
       })
     case 'anzeigename': {
       const aktuell = zustand.daten?.projects.find((p) => p.name === projekt)
@@ -3499,6 +3533,12 @@ document.addEventListener('click', async (ereignis) => {
   const menu = ziel.closest('details.menu')
   if (menu && ziel.dataset.aktion) menu.open = false
 
+  if (ziel.matches('a[href]')) {
+    // Mit Cmd oder Strg soll der Browser wie gewohnt einen neuen Tab öffnen.
+    if (ereignis.metaKey || ereignis.ctrlKey || ereignis.shiftKey) return
+    ereignis.preventDefault()
+  }
+
   const { aktion, projekt, profil, prozess, pfad, ziel: oeffnenZiel } = ziel.dataset
   return aktionAusfuehren(aktion, { projekt, profil, prozess, pfad, oeffnenZiel }, ziel)
 })
@@ -3535,6 +3575,13 @@ $('#befehl-eingabe')?.addEventListener('input', (ereignis) => {
 })
 
 document.addEventListener('keydown', (ereignis) => {
+  const offen = ereignis.key === 'Escape' && document.querySelector('details.menu[open]')
+  if (offen) {
+    ereignis.preventDefault()
+    offen.open = false
+    offen.querySelector('summary').focus()
+    return
+  }
   if (ereignis.key === 'Enter' && ereignis.target?.id === 'einst-root-input') {
     ereignis.preventDefault()
     document.querySelector('[data-einst="root-dazu"]')?.click()

@@ -44,14 +44,26 @@ export function assertOpenablePath(registry, requested) {
   throw Object.assign(new Error('Dieser Pfad darf über den Hub nicht geöffnet werden'), { status: 403 })
 }
 
+/** Startet ein Programm losgelöst und sagt, wenn es das nicht gibt. */
+function launch(command, args) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+    child.once('error', () => reject(Object.assign(new Error(`„${command}“ ließ sich nicht starten. Ist es installiert?`), { status: 400 })))
+    child.once('spawn', () => {
+      child.unref()
+      resolvePromise()
+    })
+  })
+}
+
 /**
- * macOS: Editor-Kommando oder Finder (`open -R` zeigt die Datei im Ordner).
+ * macOS: Editor-Kommando oder Finder (`open -R` zeigt die Datei im Ordner, `folder` öffnet ihn selbst).
  */
-export function openLocalPath(target, { finder = false, editor = 'cursor' } = {}) {
+export async function openLocalPath(target, { finder = false, folder = false, editor = 'cursor' } = {}) {
   if (finder) {
-    spawn('open', ['-R', target], { detached: true, stdio: 'ignore' }).unref()
+    await launch('open', folder ? [target] : ['-R', target])
     return { opened: target, finder: true }
   }
-  spawn(editor, [target], { detached: true, stdio: 'ignore' }).unref()
+  await launch(editor, [target])
   return { opened: target, editor }
 }
