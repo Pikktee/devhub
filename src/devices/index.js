@@ -85,6 +85,19 @@ async function devicectl(args, timeout = 12000) {
   }
 }
 
+/**
+ * Nach einer Pause scheitert die erste Anfrage nach rund 18 s mit „Could not allocate a resource",
+ * die zweite antwortet sofort (iPad 6, 2026-12-25). Ohne zweiten Versuch gälte es als weg.
+ */
+async function askLocked(id, gone) {
+  const ask = async (seconds) =>
+    parseLockState(
+      (await devicectl(['device', 'info', 'lockState', '--device', id, '--timeout', String(seconds)], (seconds + 5) * 1000)) ?? ''
+    )
+  const first = await ask(gone ? 8 : 25)
+  return first === null && !gone ? ask(8) : first
+}
+
 async function appleDevices(test) {
   let list
   try {
@@ -94,15 +107,8 @@ async function appleDevices(test) {
   }
   return Promise.all(
     list.map(async (entry) => {
-      // Gefragt wird immer das Gerät: Der Tunnel steht auch bei einem erreichbaren auf „disconnected",
-      // und nach einer Pause braucht die erste Antwort bis zu 18 s. Mit 8 s galten beide als weg.
-      // „unavailable" ist meist wirklich weg, stimmt nach einer Pause aber auch nicht sicher.
-      const seconds = entry.connectionProperties?.tunnelState === 'unavailable' ? 8 : 25
-      const answer = await devicectl(
-        ['device', 'info', 'lockState', '--device', entry.identifier, '--timeout', String(seconds)],
-        (seconds + 5) * 1000
-      )
-      const locked = parseLockState(answer ?? '')
+      // Gefragt wird das Gerät: Der Tunnel steht auch bei einem erreichbaren auf „disconnected".
+      const locked = await askLocked(entry.identifier, entry.connectionProperties?.tunnelState === 'unavailable')
       return {
         id: entry.identifier,
         platform: 'ios',

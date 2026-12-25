@@ -219,7 +219,7 @@ devhub device check pixel                   # Exit 1, wenn eine andere Sitzung e
 ```
 
 `dunkel` löst ein Befehl, `gesperrt` nur ein Mensch am Gerät, `nicht erreichbar` nur Kabel oder WLAN.
-Entsperren kann devhub nicht. Nach einer Pause brauchen iPhone und iPad bis zu 20 Sekunden für die erste Antwort.
+Entsperren kann devhub nicht. Nach einer Pause brauchen iPhone und iPad bis zu 30 Sekunden für die erste Antwort.
 
 **Schirm aus, ohne zu sperren (Android).** Ein Testgerät am Kabel soll wach bleiben, aber nicht leuchten:
 
