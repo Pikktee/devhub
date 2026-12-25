@@ -360,13 +360,21 @@ function hostOf(url) {
   }
 }
 
+/** `lsof` ist unter Last teuer, und die Übersicht fragt alle paar Sekunden. */
+const foreignSince = new Map()
+
 /** Was devhub nicht gestartet hat, hat keinen Vermerk. Gerade so etwas bleibt gern liegen, also den Prozess fragen. */
 export async function sinceOf({ state, startedAt, processes }) {
   if (state === 'gestoppt') return null
   if (startedAt) return startedAt
-  const proc = processes.find((p) => p.foreign && p.port)
-  const started = new Date((await startTimeOf(proc && (await listenerOn(proc.port))?.pid)) ?? NaN)
-  return Number.isNaN(started.getTime()) ? null : started.toISOString()
+  const port = processes.find((p) => p.foreign && p.port)?.port
+  if (!port) return null
+  const known = foreignSince.get(port)
+  if (known && Date.now() < known.until) return known.since
+  const started = new Date((await startTimeOf((await listenerOn(port))?.pid)) ?? NaN)
+  const since = Number.isNaN(started.getTime()) ? null : started.toISOString()
+  foreignSince.set(port, { since, until: Date.now() + 60_000 })
+  return since
 }
 
 export async function instanceStatus(project, profile, recorded, { withMemory = false } = {}) {
