@@ -19,7 +19,9 @@ Dev-Server.
 - **Gestoppt wird die Prozessgruppe**, nie ein einzelner Prozess.
 - **Der Hub bleibt auf `127.0.0.1`.** Er zeigt Regeln, Skills und
   Sitzungsspeicher. Die Einstellung `networkAccess` gibt nur die **Dev-Server**
-  ins LAN frei, nicht die Oberfläche - das bitte nicht „vereinfachen“.
+  ins LAN frei, nicht die Oberfläche - das bitte nicht „vereinfachen“. Die Fernbedienung
+  (`src/remote.js`) ist ein eigener Eingang: nur Tailnet-Adresse, nur gekoppelte Geräte, nur
+  die Aktionen aus ihrer Liste. Nie Dateien, Regeln, Logs oder Einstellungen dort anbieten.
 - **Kein Test und kein Probelauf fasst ein echtes Telefon an.** `test/devices.test.js` spielt ein
   `adb` vor. adb und scrcpy sind Programme, die devhub benutzt, wenn sie da sind, keine Abhängigkeiten.
 - **`macos/` zeigt nur an.** Regeln stehen im Hub, die App spricht `/api/devices`. Keine Swift-Pakete;

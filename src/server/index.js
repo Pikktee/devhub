@@ -2,7 +2,8 @@ import http from 'node:http'
 import { join } from 'node:path'
 import { repoRoot } from '../paths.js'
 import { serveStatic } from '../http/files.js'
-import { forgetOverview, routes } from './api.js'
+import { forgetOverview, routes, sharedOverview } from './api.js'
+import { keepRemote } from '../remote.js'
 import { timestamp } from '../util/fmt.js'
 
 const UI_DIR = join(repoRoot, 'ui')
@@ -120,6 +121,8 @@ export function startHub({ port }) {
     })
     server.listen(port, '127.0.0.1', () => {
       console.log(`${timestamp()} devhub  Übersicht auf http://devhub.localhost:${port}`)
+      const stopRemote = keepRemote({ overview: sharedOverview, forgetOverview })
+      server.once('close', stopRemote)
       resolvePromise(server)
     })
     for (const signal of ['SIGTERM', 'SIGINT']) {

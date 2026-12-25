@@ -31,6 +31,7 @@ import { networkHostFor } from './net.js'
 import { listDevices, markAsTest, setDisplay } from './devices/index.js'
 import { assertFree, claim, ownerOf, release } from './devices/claims.js'
 import { selectDevice } from './devices/parse.js'
+import { createCode, loadRemote, setRemote, tailnetAddress, unpair } from './remote.js'
 import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
 
 const ALIASES = {
@@ -970,6 +971,36 @@ async function cmdRun(_positionals, flags, command) {
   }
 }
 
+// ---------------------------------------------------------------- Fernbedienung
+
+async function cmdRemote([action, id]) {
+  if (action === 'on' || action === 'off') {
+    await setRemote(action === 'on')
+    if (action === 'off') return console.log('Fernbedienung aus. Gekoppelte Geräte bleiben gespeichert.')
+    const address = tailnetAddress()
+    return console.log(
+      address
+        ? `Fernbedienung an, in wenigen Sekunden unter ${address}:${loadRemote().port} (nur im Tailnet)`
+        : 'Fernbedienung an. Tailscale hat gerade keine Adresse; der Eingang öffnet, sobald es verbunden ist.'
+    )
+  }
+  if (action === 'pair') {
+    if (!loadRemote().enabled) throw new Error('Die Fernbedienung ist aus. Erst: devhub remote on')
+    const code = await createCode()
+    return console.log(`Code: ${code.slice(0, 4)} ${code.slice(4)}  (gilt einmal, 10 Minuten)`)
+  }
+  if (action === 'unpair') {
+    const device = await unpair(id)
+    if (!device) throw new Error('devhub remote unpair <kennung> - die Kennungen zeigt "devhub remote"')
+    return console.log(`${device.name} ist abgemeldet`)
+  }
+  if (action) throw new Error('devhub remote [on|off|pair|unpair <kennung>]')
+  const { enabled, port, devices } = loadRemote()
+  console.log(enabled ? `an, ${tailnetAddress() ?? 'Tailscale nicht verbunden'}:${port}` : 'aus')
+  if (devices.length) console.log(table(devices.map((d) => [d.id, d.name, color.dim(`gekoppelt ${dateTime(d.pairedAt)}`)])))
+  else console.log('Kein Gerät gekoppelt.')
+}
+
 const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   Kurzform: dev (Alias)
 
@@ -1008,6 +1039,10 @@ const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   devhub queue free <kennung>          Platz eines hängenden Laufs freigeben (beendet ihn nicht)
   devhub queue hold <wer>              für Werkzeuge: meldet "ok", hält den Platz, bis stdin zugeht
 
+  devhub remote                        Fernbedienung: Zustand und gekoppelte Geräte
+  devhub remote on|off                 Eingang im Tailnet öffnen oder schließen
+  devhub remote pair                   Code, um ein Gerät zu koppeln; unpair <kennung> meldet es ab
+
 Ports: Frontend 51NN, Backend 87NN, NN = Slot; Worktrees 52NN / 88NN.
 Adressen: <projekt>.localhost:<port>; Worktrees <branch-ende>.<projekt>.localhost:<port>,
 Name <ordner>@<branch-ende> (Branch feat/einladungen → journey@einladungen).
@@ -1039,7 +1074,8 @@ const COMMANDS = {
   devices: cmdDevices,
   device: cmdDevice,
   run: cmdRun,
-  queue: cmdQueue
+  queue: cmdQueue,
+  remote: cmdRemote
 }
 
 export async function main(argv) {

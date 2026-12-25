@@ -88,6 +88,7 @@ in dem du gerade stehst. Ohne Argument gilt ebenfalls das aktuelle Verzeichnis.
 | `devhub device <aktion>` | Gerät belegen, freigeben, Schirm aus und an, siehe [Testgeräte](#testgeräte) |
 | `devhub run -- <befehl>` | Schweren Lauf anstellen, siehe [Schwere Läufe](#schwere-läufe) |
 | `devhub queue` | Was läuft, wer wartet. `first <kennung>` zieht vor, `free <kennung>` gibt den Platz eines hängenden Laufs frei |
+| `devhub remote` | Bedienung von einem anderen Rechner, siehe [Fernbedienung](#fernbedienung) |
 | `devhub service install` | launchd-Dienst (neu) laden, `uninstall` entfernt ihn |
 
 `dev` ist dasselbe wie `devhub`. `devhub help` zeigt alles auf einen Blick.
@@ -262,6 +263,30 @@ devhub queue free 3fa91c               # ein Lauf hängt: Platz freigeben, ohne 
 
 Werkzeuge können sich selbst anmelden: `devhub queue hold <wer>` meldet `wait …`, dann `ok` und hält den
 Platz, bis seine Standardeingabe zugeht.
+
+## Fernbedienung
+
+Der Hub selbst ist nur auf diesem Mac erreichbar. Für eine Oberfläche auf einem anderen Rechner, etwa einem
+Heimserver, öffnet devhub auf Wunsch einen zweiten, schmalen Eingang im Tailscale-Netz:
+
+```bash
+devhub remote on       # Eingang öffnen, nur auf der Tailscale-Adresse, Port 4010
+devhub remote pair     # Code zeigen, um ein Gerät zu koppeln (gilt einmal, 10 Minuten)
+devhub remote          # Zustand und gekoppelte Geräte, abmelden mit `unpair <kennung>`
+```
+
+| Anfrage | Was sie tut |
+| --- | --- |
+| `GET /remote/ping` | Antwortet, sonst nichts (ohne Schlüssel) |
+| `POST /remote/pair` | `{code, name}` gegen `{token}` tauschen (ohne Schlüssel) |
+| `GET /remote/state` | Server und Warteschlange |
+| `GET /remote/devices` | Android-Testgeräte |
+| `POST /remote/servers/<name>/up`, `down`, `restart` | `{profile}` |
+| `POST /remote/queue/<kennung>/first`, `free` | Vorziehen, Platz freigeben |
+| `POST /remote/devices/<id>/display` | `{display: "on"\|"off", force}` |
+| `POST /remote/unpair` | Das eigene Gerät abmelden |
+
+Alles andere braucht `Authorization: Bearer <token>`. Dateien, Regeln, Logs und Einstellungen gibt es dort nicht.
 
 ## Die Oberfläche
 
