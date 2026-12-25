@@ -154,7 +154,7 @@ test('die Schnittstelle meldet eine fremde Belegung als 409 und ein fremdes Ger�
 
 test('die Fernbedienung sagt, wer das Gerät belegt und bis wann, ohne den Pfad', async (t) => {
   const { createCode, createRemote } = await import('../src/remote.js')
-  const server = createRemote({ overview: async () => ({}), forgetOverview() {} })
+  const server = createRemote({ overview: async () => ({}), forgetOverview() {}, monitors: { state: async () => 'off' } })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   t.after(() => new Promise((r) => server.close(r)))
   const post = async (path, body, token) => {
@@ -166,6 +166,11 @@ test('die Fernbedienung sagt, wer das Gerät belegt und bis wann, ohne den Pfad'
     return { status: answer.status, ...(await answer.json()) }
   }
   const { token } = await post('pair', { code: await createCode(), name: 'Handy' })
+  const url = `http://127.0.0.1:${server.address().port}/remote/devices`
+  assert.equal((await fetch(url)).status, 401)
+  const list = await (await fetch(url, { headers: { authorization: `Bearer ${token}` } })).json()
+  assert.equal(list.monitors, 'off')
+  assert.ok(list.devices.length)
   await claim({ id: 'TEST1', name: 'x' }, { owner: '/Volumes/geheim/wetter' })
   const refused = await post('devices/TEST1/screenshot', {}, token)
   await release({ id: 'TEST1', name: 'x' }, { owner: '/Volumes/geheim/wetter' })

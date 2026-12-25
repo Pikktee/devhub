@@ -312,12 +312,13 @@ devhub remote          # Zustand und gekoppelte Geräte, abmelden mit `unpair <k
 | `POST /remote/pair` | `{code, name}` gegen `{token}` tauschen (ohne Schlüssel) |
 | `GET /remote/state` | Server und Warteschlange |
 | `GET /remote/system` | Zustand des Rechners, Verbraucher, Verlauf der letzten Stunde |
-| `GET /remote/devices` | Geräte. iPhone und iPad fehlen, solange `asking` wahr ist |
+| `GET /remote/devices` | Geräte. iPhone und iPad fehlen, solange `asking` wahr ist. `monitors`: Bildschirme des Macs, `on`, `off` oder `null` |
 | `POST /remote/servers/<name>/up`, `down`, `restart` | `{profile}` |
 | `POST /remote/queue/<kennung>/first`, `free` | Vorziehen, Platz freigeben |
 | `POST /remote/queue/<kennung>/move` | `{before: "<kennung>"}` davor einordnen, ohne `before` ans Ende |
 | `POST /remote/devices/<id>/display` | `{display: "on"\|"off", force}` |
 | `POST /remote/devices/<id>/screenshot` | Was gerade zu sehen ist: `{jpeg}` in Base64, `{force}` übergeht eine Belegung |
+| `POST /remote/monitors` | `{display: "on"\|"off"}` schaltet die Bildschirme des Macs, er selbst bleibt wach |
 | `POST /remote/open` | `{port, path}` gegen `{url}`: ein Link zum Ansehen, gilt einmal und eine Minute |
 | `POST /remote/unpair` | Das eigene Gerät abmelden |
 

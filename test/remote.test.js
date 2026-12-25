@@ -150,7 +150,9 @@ test('öffnet nur auf der Tailscale-Adresse und nur, wenn eingeschaltet', async 
 test('zeigt den Zustand des Rechners nur gekoppelten Geräten und ohne den Benutzerordner', async (t) => {
   const { homedir } = await import('node:os')
   const system = async () => ({ load: 'Ruhig', byCpu: [{ kind: 'run', name: `render ${homedir()}/film`, percent: 5 }], byMemory: [], stale: [] })
-  const server = remote.createRemote({ overview: async () => ({}), forgetOverview() {}, system })
+  const switched = []
+  const monitors = { state: async () => 'off', set: async (on) => void switched.push(on) }
+  const server = remote.createRemote({ overview: async () => ({}), forgetOverview() {}, system, monitors })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   t.after(() => new Promise((r) => server.close(r)))
   const base = `http://127.0.0.1:${server.address().port}/remote`
@@ -164,4 +166,27 @@ test('zeigt den Zustand des Rechners nur gekoppelten Geräten und ohne den Benut
   const answer = await (await fetch(`${base}/system`, { headers: { authorization: `Bearer ${token}` } })).json()
   assert.equal(answer.load, 'Ruhig')
   assert.equal(answer.byCpu[0].name, 'render ~/film')
+
+  const turn = (display, headers = { authorization: `Bearer ${token}` }) =>
+    fetch(`${base}/monitors`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ display }) })
+  assert.equal((await turn('off', {})).status, 401)
+  assert.equal((await turn('halb')).status, 400)
+  assert.deepEqual(switched, [])
+  assert.deepEqual([(await turn('on')).status, (await turn('off')).status], [200, 200])
+  assert.deepEqual(switched, [true, false])
+})
+
+test('Bildschirme des Macs: aus erst, wenn alle aus sind', async () => {
+  const { parseMonitors, setMonitors } = await import('../src/monitors.js')
+  const on = { _name: 'A' }
+  const off = { _name: 'B', spdisplays_asleep: 'spdisplays_yes' }
+  const read = (...all) => parseMonitors(JSON.stringify({ SPDisplaysDataType: [{ spdisplays_ndrvs: all }, {}] }))
+  assert.deepEqual([read(off, off), read(on, off), read(), parseMonitors(null)], ['off', 'on', null, null])
+  const calls = []
+  const states = ['on', 'on', 'off']
+  await setMonitors(false, { exec: async (file) => calls.push(file), state: async () => states.shift() })
+  assert.equal(states.length, 0) // fertig erst, wenn sie wirklich aus sind
+  await setMonitors(true, { exec: async (file) => calls.push(file), state: async () => 'on' })
+  assert.deepEqual(calls, ['/usr/bin/pmset', '/usr/bin/caffeinate'])
+  await assert.rejects(setMonitors(false, { exec: async () => null }), /ausschalten/)
 })

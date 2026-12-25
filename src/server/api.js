@@ -26,6 +26,7 @@ import { assertOpenablePath, openLocalPath } from '../open.js'
 import { tailLog } from '../logs.js'
 import { listDevices, setDisplay } from '../devices/index.js'
 import { claim, release } from '../devices/claims.js'
+import { setMonitors } from '../monitors.js'
 import { freeSlot, moveToFront, snapshot } from '../queue.js'
 import { placeOf, titleOfFolder } from '../sessions.js'
 import { createMonitor, staleServers } from '../system.js'
@@ -274,6 +275,14 @@ export const routes = [
     handler: async (_req, [id]) => {
       await unpair(id)
       return remoteStatus()
+    }
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/monitors$/,
+    handler: async (_req, _params, _query, body) => {
+      await setMonitors(body.display === 'on', { delayMs: 1500 })
+      return {}
     }
   },
   {

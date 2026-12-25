@@ -211,14 +211,24 @@ private struct MessageBox: View {
 private struct PanelFooter: View {
     let client: HubClient
     @Binding var showsRemote: Bool
-    @State private var loginProblem: String?
+    @State private var problem: String?
     @Environment(\.openURL) private var openURL
     @State private var startsAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
-        if let loginProblem { Notice(loginProblem) }
+        if let problem { Notice(problem) }
         HStack {
             Button("Übersicht öffnen") { openURL(client.overview) }
+            Spacer()
+            Button {
+                Task {
+                    problem = nil
+                    do { try await client.monitorsOff() } catch { problem = error.localizedDescription }
+                }
+            } label: {
+                Label("Monitore aus", systemImage: "display")
+            }
+            .help("Schaltet die Bildschirme aus. Der Mac arbeitet weiter, eine Taste oder die Maus weckt sie.")
             Spacer()
             Menu {
                 Toggle("Beim Anmelden starten", isOn: Binding(
@@ -241,14 +251,14 @@ private struct PanelFooter: View {
     }
 
     private func setLogin(_ on: Bool) {
-        loginProblem = nil
+        problem = nil
         do {
             try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
         } catch {
-            loginProblem = "Der Start beim Anmelden ließ sich nicht ändern: \(error.localizedDescription)"
+            problem = "Der Start beim Anmelden ließ sich nicht ändern: \(error.localizedDescription)"
         }
         if on, SMAppService.mainApp.status == .requiresApproval {
-            loginProblem = "Bitte devhub in den Systemeinstellungen unter „Anmeldeobjekte“ erlauben."
+            problem = "Bitte devhub in den Systemeinstellungen unter „Anmeldeobjekte“ erlauben."
             SMAppService.openSystemSettingsLoginItems()
         }
         startsAtLogin = SMAppService.mainApp.status == .enabled

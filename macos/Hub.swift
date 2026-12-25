@@ -212,6 +212,11 @@ struct HubClient {
         try JSONDecoder().decode(Machine.self, from: try await send("api/system"))
     }
 
+    /// Der Hub wartet kurz, damit die Hand von der Maus ist.
+    func monitorsOff() async throws {
+        _ = try await send("api/monitors", body: Data(#"{"display":"off"}"#.utf8))
+    }
+
     func queue() async throws -> Overview.Queue {
         try JSONDecoder().decode(Overview.Queue.self, from: try await send("api/queue"))
     }

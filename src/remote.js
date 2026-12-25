@@ -3,6 +3,7 @@ import http from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
 import { appleLive, described, listDevices, screenshot, setDisplay } from './devices/index.js'
 import { CONTROL_OWNER, CONTROL_PORT, testRunFile } from './devices/control.js'
+import { monitorState, setMonitors } from './monitors.js'
 import { phoneUrlOf } from './phone-url.js'
 import { freeSlot, moveBefore, moveToFront } from './queue.js'
 import { activeClaims } from './devices/claims.js'
@@ -221,18 +222,15 @@ async function operate(action, name, profile, waitMs = 5000) {
 
 const profileOf = (body) => (typeof body.profile === 'string' ? body.profile : 'default')
 
-/** Alles, was von außen geht. Was hier fehlt, gibt es nicht. */
+async function remoteDevices() {
+  const claims = activeClaims()
+  const [android, apple] = await Promise.all([listDevices({ apple: false }), appleLive()])
+  return [...android, ...apple.map((d) => ({ ...d, claim: described(claims[d.id]) }))].map(remoteDevice)
+}
+
+/** Alles, was von außen etwas tut. Was hier und in `answer` fehlt, gibt es nicht. */
 const actions = [
   ['POST', /^\/remote\/open$/, (_params, body, device) => ({ url: openLink(device, body.port, body.path) })],
-  [
-    'GET',
-    /^\/remote\/devices$/,
-    async () => {
-      const claims = activeClaims()
-      const [android, apple] = await Promise.all([listDevices({ apple: false }), appleLive()])
-      return { devices: [...android, ...apple.map((d) => ({ ...d, claim: described(claims[d.id]) }))].map(remoteDevice), asking: false }
-    }
-  ],
   [
     'POST',
     /^\/remote\/devices\/([^/]+)\/screenshot$/,
@@ -274,7 +272,7 @@ async function bodyOf(req) {
 }
 
 /** `hub` liefert Übersicht und Verwerfen des Zwischenstands; hereingereicht, weil api.js sonst im Kreis importiert. */
-export function createRemote({ overview, forgetOverview, system }) {
+export function createRemote({ overview, forgetOverview, system, monitors = { state: monitorState, set: setMonitors } }) {
   async function answer(req) {
     const path = new URL(req.url, 'http://remote').pathname
     if (req.method === 'GET' && path === '/remote/ping') return { ok: true }
@@ -287,6 +285,15 @@ export function createRemote({ overview, forgetOverview, system }) {
     await rememberApp(req.headers['x-devhub-app'])
     if (req.method === 'GET' && path === '/remote/state') return remoteView(await overview())
     if (req.method === 'GET' && path === '/remote/system') return remoteSystem(await system())
+    if (req.method === 'GET' && path === '/remote/devices') {
+      const [devices, shown] = await Promise.all([remoteDevices(), monitors.state()])
+      return { devices, asking: false, monitors: shown }
+    }
+    if (req.method === 'POST' && path === '/remote/monitors') {
+      const { display } = await bodyOf(req)
+      if (display !== 'on' && display !== 'off') throw fail(400, 'display: on oder off')
+      return void (await monitors.set(display === 'on'))
+    }
     if (req.method === 'POST' && path === '/remote/unpair') return void (await unpair(device.id))
     for (const [method, pattern, run] of actions) {
       const match = req.method === method && path.match(pattern)
