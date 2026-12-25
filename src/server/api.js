@@ -25,6 +25,7 @@ import { clearHubLog, recordEvent, readHubLogTail } from '../history.js'
 import { assertOpenablePath, openLocalPath } from '../open.js'
 import { listDevices, setDisplay } from '../devices/index.js'
 import { claim, release } from '../devices/claims.js'
+import { freeSlot, moveToFront, snapshot } from '../queue.js'
 import { bonjourHost, lanAddress, networkHostFor } from '../net.js'
 
 /** Worktrees, die git kennt, devhub aber noch nicht gestartet hat - damit man sie sieht. */
@@ -88,6 +89,30 @@ function withWorktrees(projects, worktrees) {
   return [...ordered, ...worktrees.filter((w) => !placed.has(w))]
 }
 
+/**
+ * Jede offene Claude-Sitzung fragt alle 5 Sekunden, und eine Übersicht liest dutzende Ordner.
+ * Wer gleichzeitig oder kurz danach fragt, bekommt deshalb dieselbe Antwort.
+ */
+const OVERVIEW_TTL_MS = 2000
+const recent = new Map()
+
+export function forgetOverview() {
+  recent.clear()
+}
+
+export function sharedOverview({ withMemory = false } = {}) {
+  const hit = recent.get(withMemory)
+  if (hit && Date.now() < hit.until) return hit.answer
+  const entry = { until: Infinity, answer: overview({ withMemory }) }
+  recent.set(withMemory, entry)
+  // Die Frist zählt ab der Antwort: Unter Last dauert das Messen selbst länger.
+  entry.answer.then(
+    () => (entry.until = Date.now() + OVERVIEW_TTL_MS),
+    () => recent.get(withMemory) === entry && recent.delete(withMemory)
+  )
+  return entry.answer
+}
+
 export async function overview({ withMemory = false } = {}) {
   await pruneWorktrees()
   const registry = registryStore.load()
@@ -129,6 +154,7 @@ export async function overview({ withMemory = false } = {}) {
       conflicts: conflicts.length
     },
     conflicts,
+    queue: await snapshot(),
     projects
   }
 }
@@ -185,8 +211,23 @@ export const routes = [
   },
   {
     method: 'GET',
+    pattern: /^\/api\/queue$/,
+    handler: async () => snapshot()
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/queue\/([^/]+)\/first$/,
+    handler: async (_req, [id]) => moveToFront(id)
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/queue\/([^/]+)\/free$/,
+    handler: async (_req, [id]) => freeSlot(id)
+  },
+  {
+    method: 'GET',
     pattern: /^\/api\/overview$/,
-    handler: async (_req, _params, query) => overview({ withMemory: query.get('memory') === '1' })
+    handler: async (_req, _params, query) => sharedOverview({ withMemory: query.get('memory') === '1' })
   },
   {
     method: 'GET',

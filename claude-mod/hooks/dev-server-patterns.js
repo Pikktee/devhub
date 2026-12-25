@@ -24,5 +24,7 @@ export const DEV_SERVER_STARTS = [
 
 /** Das erste Muster, das im Befehl vorkommt, sonst undefined. */
 export function matchDevServerStart(command) {
-  return DEV_SERVER_STARTS.find((pattern) => command.includes(pattern))
+  // `npx vitest` enthält `npx vite`, startet aber nur Tests.
+  const rest = command.replaceAll('npx vitest', '')
+  return DEV_SERVER_STARTS.find((pattern) => rest.includes(pattern))
 }

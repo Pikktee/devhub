@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -84,4 +85,13 @@ test('Hook und Mod prüfen dieselben Muster', () => {
   for (const muster of DEV_SERVER_STARTS) assert.ok(skript.includes(`*"${muster}"*`), muster)
   assert.equal(matchDevServerStart('cd web && npm run dev -- --port 3000'), 'npm run dev')
   assert.equal(matchDevServerStart('devhub up journey'), undefined)
+})
+
+test('Vitest über npx ist kein Dev-Server, weder für den Mod noch für den Bash-Hook', () => {
+  const denies = (command) =>
+    execFileSync('bash', ['-c', hookScript('devhub')], { input: JSON.stringify({ tool_input: { command } }), encoding: 'utf8' }).includes('deny')
+  for (const [command, blocked] of [['npx vitest run', false], ['npx vite', true], ['npx vitest run && npx vite', true]]) {
+    assert.equal(Boolean(matchDevServerStart(command)), blocked, command)
+    assert.equal(denies(command), blocked, `Hook: ${command}`)
+  }
 })

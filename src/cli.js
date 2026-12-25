@@ -31,6 +31,7 @@ import { networkHostFor } from './net.js'
 import { listDevices, markAsTest, setDisplay } from './devices/index.js'
 import { assertFree, claim, ownerOf, release } from './devices/claims.js'
 import { selectDevice } from './devices/parse.js'
+import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
 
 const ALIASES = {
   profil: 'profile',
@@ -675,7 +676,8 @@ async function cmdDoctor() {
         findings.push(['Hinweis', `${instance.project}/${proc.name}: als laufend vermerkt, aber ${proc.port} antwortet nicht`])
         continue
       }
-      if (netzHost && !(await probePort(proc.port, { hosts: [netzHost] }))) {
+      // Worktrees gibt devhub nie ins Netz, für sie ist „nur lokal“ richtig.
+      if (netzHost && !registry.worktrees?.[instance.project] && !(await probePort(proc.port, { hosts: [netzHost] }))) {
         findings.push([
           'Hinweis',
           `${instance.project}/${proc.name}: lauscht nur lokal - ${netzHost}:${proc.port} antwortet nicht. Nach dem Umstellen einmal "devhub restart ${instance.project}".`
@@ -855,6 +857,119 @@ async function cmdDevice([action, wanted], flags) {
   }
 }
 
+// ---------------------------------------------------------------- Warteschlange
+
+const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }
+const waitText = ({ position, running }) =>
+  `Platz ${position} in der Schlange${running.length ? `, gerade läuft: ${running[0].label}` : ''}`
+
+async function cmdQueue([action, ...rest], flags) {
+  if (action === 'hold') return holdSlot(rest[0])
+  if (action === 'first') {
+    if (!rest[0]) throw new Error('devhub queue first <kennung>')
+    await moveToFront(rest[0])
+    return console.log(`${rest[0]} ist als Nächstes dran`)
+  }
+  if (action === 'free') {
+    if (!rest[0]) throw new Error('devhub queue free <kennung>')
+    const { label } = await freeSlot(rest[0])
+    return console.log(`Platz frei, der Nächste startet. Beendet ist „${label}“ damit nicht.`)
+  }
+  if (action) throw new Error('devhub queue [first|free <kennung>]')
+
+  const { running, waiting } = await snapshot()
+  if (flags.json) return console.log(JSON.stringify({ running, waiting }, null, 2))
+  if (!running.length && !waiting.length) return console.log('Frei, niemand wartet.')
+  const row = (t, mark, state, since) => [
+    mark,
+    t.id,
+    t.label,
+    `${state} seit ${duration(Date.now() - Date.parse(since))}`,
+    color.dim(t.cwd)
+  ]
+  console.log(
+    table([
+      ...running.map((t) => row(t, color.green('●'), 'läuft', t.startedAt)),
+      ...waiting.map((t, i) => row(t, color.dim(String(i + 1)), 'wartet', t.queuedAt))
+    ])
+  )
+}
+
+/**
+ * Für Werkzeuge, die sich selbst anmelden (Vitest, Gradle, Render-Skripte): meldet "ok" und
+ * hält den Platz, bis stdin zugeht. Endet das Werkzeug, auch hart, schließt sich die Pipe.
+ */
+async function holdSlot(label) {
+  if (!label) throw new Error('devhub queue hold <wer>')
+  const abort = new AbortController()
+  let slot
+  const finish = () => {
+    slot?.release()
+    if (slot) process.exit(0)
+    abort.abort()
+  }
+  process.stdin.on('end', finish).on('error', finish).resume()
+  process.stdout.on('error', finish)
+  for (const signal of Object.keys(SIGNALS)) process.on(signal, finish)
+  slot = await acquire({
+    label,
+    signal: abort.signal,
+    onWait: (state) => console.log(`wait ${waitText(state)}`)
+  })
+  if (abort.signal.aborted) return finish()
+  console.log('ok')
+}
+
+async function cmdRun(_positionals, flags, command) {
+  if (!command?.length) throw new Error('devhub run [--name Text] -- <befehl>')
+  const abort = new AbortController()
+  let child
+  for (const signal of Object.keys(SIGNALS)) {
+    process.on(signal, () => {
+      if (!child) return abort.abort(signal)
+      // Strg-C im Terminal erreicht den Befehl schon selbst; ein zweites hieße „sofort abbrechen“.
+      if (signal !== 'SIGINT' || !process.stdin.isTTY) child.kill(signal)
+    })
+  }
+
+  // Wer schon einen Platz hat, wartete sonst auf sich selbst.
+  let slot = null
+  if (!process.env.HEAVY_SLOT_HELD) {
+    let hinted = false
+    try {
+      slot = await acquire({
+        label: typeof flags.name === 'string' ? flags.name : command.join(' ').slice(0, 80),
+        signal: abort.signal,
+        onWait: (state) => {
+          console.error(`devhub: ${waitText(state)}`)
+          if (!hinted) console.error('devhub: Startet von selbst. Agenten: im Hintergrund laufen lassen, Warten zählt als Laufzeit.')
+          hinted = true
+        }
+      })
+    } catch (err) {
+      if (!abort.signal.aborted) throw err
+      process.exitCode = 128 + SIGNALS[abort.signal.reason]
+      return
+    }
+  }
+
+  try {
+    process.exitCode = await new Promise((resolve, reject) => {
+      if (abort.signal.aborted) return resolve(128 + SIGNALS[abort.signal.reason])
+      child = spawn(command[0], command.slice(1), { stdio: 'inherit', env: { ...process.env, HEAVY_SLOT_HELD: '1' } })
+      child.once('error', (err) => {
+        if (err.code !== 'ENOENT') return reject(err)
+        console.error(`devhub: ${command[0]} nicht gefunden`)
+        resolve(127)
+      })
+      child.once('spawn', () => slot?.attach(child.pid).catch(() => {}))
+      child.once('exit', (code, signal) => resolve(code ?? 128 + (SIGNALS[signal] ?? 9)))
+    })
+  } finally {
+    slot?.release()
+  }
+}
+
 const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   Kurzform: dev (Alias)
 
@@ -887,6 +1002,12 @@ const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   devhub device check [gerät]          Exit 1, wenn eine andere Sitzung es belegt hat
   devhub device add|remove <gerät>     als Testgerät eintragen; nur die dürfen dunkel bleiben
 
+  devhub run -- <befehl>               schweren Lauf anstellen (Testsuite, Bau, Rendern); startet, sobald er dran ist
+  devhub queue [--json]                was läuft, wer wartet
+  devhub queue first <kennung>         einen Wartenden vorziehen
+  devhub queue free <kennung>          Platz eines hängenden Laufs freigeben (beendet ihn nicht)
+  devhub queue hold <wer>              für Werkzeuge: meldet "ok", hält den Platz, bis stdin zugeht
+
 Ports: Frontend 51NN, Backend 87NN, NN = Slot; Worktrees 52NN / 88NN.
 Adressen: <projekt>.localhost:<port>; Worktrees <branch-ende>.<projekt>.localhost:<port>,
 Name <ordner>@<branch-ende> (Branch feat/einladungen → journey@einladungen).
@@ -916,11 +1037,15 @@ const COMMANDS = {
   open: cmdOpen,
   reveal: cmdReveal,
   devices: cmdDevices,
-  device: cmdDevice
+  device: cmdDevice,
+  run: cmdRun,
+  queue: cmdQueue
 }
 
 export async function main(argv) {
-  const { positionals, flags } = parseArgs(argv)
+  // Hinter `--` steht ein fremder Befehl, dessen Schalter devhub nichts angehen.
+  const split = argv.indexOf('--')
+  const { positionals, flags } = parseArgs(split < 0 ? argv : argv.slice(0, split))
   const [command, ...rest] = positionals
 
   if (!command || command === 'help' || flags.help) {
@@ -935,7 +1060,7 @@ export async function main(argv) {
     return
   }
   try {
-    await handler(rest, flags)
+    await handler(rest, flags, split < 0 ? null : argv.slice(split + 1))
   } catch (err) {
     fail(err.message)
     if (process.env.DEVHUB_DEBUG) console.error(err)

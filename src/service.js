@@ -24,7 +24,8 @@ ${args.map((a) => `    <string>${escape(a)}</string>`).join('\n')}
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Background</string>
+  <!-- Nicht Background: Das drosselt die Rechenzeit, und unter Last antwortete der Hub erst nach 30 s. -->
+  <key>ProcessType</key><string>Standard</string>
   <key>WorkingDirectory</key><string>${escape(repoRoot)}</string>
   <key>StandardOutPath</key><string>${escape(hubLogFile)}</string>
   <key>StandardErrorPath</key><string>${escape(hubLogFile)}</string>
@@ -55,9 +56,12 @@ export async function installService() {
   writeFileSync(plistFile, plistContent({ port }), 'utf8')
 
   launchctl(['bootout', `${domain}/${launchdLabel}`])
+  // bootout kommt zurück, bevor der alte Hub beendet ist; bootstrap scheitert so lange mit „5: Input/output error“.
+  for (let i = 0; i < 60 && launchctl(['print', `${domain}/${launchdLabel}`]).ok; i++) await new Promise((r) => setTimeout(r, 250))
   const boot = launchctl(['bootstrap', domain, plistFile], { ignoreErrors: false })
   launchctl(['enable', `${domain}/${launchdLabel}`])
-  launchctl(['kickstart', '-k', `${domain}/${launchdLabel}`])
+  // Ohne -k: Das beendete den eben gestarteten Hub, und launchd ließe ihn erst nach 10 s wieder hoch.
+  launchctl(['kickstart', `${domain}/${launchdLabel}`])
 
   return {
     ok: boot.ok,

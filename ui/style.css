@@ -507,6 +507,8 @@ body::before {
   animation: einblenden 280ms var(--ease) both;
   /* kein overflow:hidden - sonst werden absolute ⋯-Menüs am Rand abgeschnitten */
 }
+.warteschlange { margin-bottom: 16px; }
+.warteschlange[hidden] { display: none; }
 .liste > :first-child {
   border-top-left-radius: 11px;
   border-top-right-radius: 11px;
@@ -889,6 +891,12 @@ a.knopf.github-aktion {
   .zeile { grid-template-columns: 14px 32px minmax(10rem, 1.4fr) minmax(0, 1fr) 2.25rem; }
   .liste-kopf > :nth-child(5),
   .zeile > .meta { display: none; }
+}
+
+@media (min-width: 721px) and (max-width: 1080px) {
+  /* Wie lange ein Lauf schon wartet, ist hier die Hauptsache. */
+  .warteschlange .zeile { grid-template-columns: 14px 32px minmax(10rem, 1.4fr) minmax(0, 1fr) 8.75rem 2.25rem; }
+  .warteschlange .zeile > .meta { display: block; }
 }
 
 @media (max-width: 720px) {

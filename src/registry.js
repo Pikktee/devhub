@@ -224,7 +224,9 @@ export async function withLock(fn, { timeoutMs = 10000, staleMs = 30000, file = 
       } catch {
         continue
       }
-      if (Date.now() > deadline) throw new Error(`Registry ist gesperrt (${lock}) - läuft gerade ein anderes devhub?`)
+      if (Date.now() > deadline) {
+        throw Object.assign(new Error(`Registry ist gesperrt (${lock}) - läuft gerade ein anderes devhub?`), { code: 'LOCKED' })
+      }
       await sleep(50)
     }
   }

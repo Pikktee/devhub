@@ -16,6 +16,7 @@ const zustand = {
   gruppenOffen: {},
   listenSignatur: '',
   fussSignatur: '',
+  schlangenHtml: '',
   logSignatur: '',
   pollTimer: null,
   ladenLaufend: false,
@@ -1005,6 +1006,7 @@ function listeKopfHtml() {
 const iconPlay = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 2.6a.75.75 0 0 0-1.15.63v9.54a.75.75 0 0 0 1.15.63l7.7-4.77a.75.75 0 0 0 0-1.26L4.2 2.6Z"/></svg>`
 const iconStop = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>`
 const iconPlus = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.25a.75.75 0 0 1 .75.75v3.25H12a.75.75 0 0 1 0 1.5H8.75V12a.75.75 0 0 1-1.5 0V8.75H4a.75.75 0 0 1 0-1.5h3.25V4A.75.75 0 0 1 8 3.25Z"/></svg>`
+const iconVor = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M7.47 2.72a.75.75 0 0 1 1.06 0l4 4a.75.75 0 0 1-1.06 1.06L8.75 5.06v7.69a.75.75 0 0 1-1.5 0V5.06L4.53 7.78a.75.75 0 0 1-1.06-1.06l4-4Z"/></svg>`
 const iconExtern = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.25H3.75A1.5 1.5 0 0 0 2.25 4.75v7.5a1.5 1.5 0 0 0 1.5 1.5h7.5a1.5 1.5 0 0 0 1.5-1.5V9.5a.75.75 0 0 0-1.5 0v2.75h-7.5V4.75H6.5a.75.75 0 0 0 0-1.5Z"/><path d="M9.25 2.25h4.5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0V4.56L9.28 8.28a.75.75 0 1 1-1.06-1.06l3.72-3.72H9.25a.75.75 0 0 1 0-1.5Z"/></svg>`
 const iconFinder = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.75 3.5A1.75 1.75 0 0 1 4.5 1.75h2.38c.36 0 .7.14.95.39l1.03 1.03c.1.1.23.15.37.15h2.27A1.75 1.75 0 0 1 13.25 5.07v7.18A1.75 1.75 0 0 1 11.5 14H4.5A1.75 1.75 0 0 1 2.75 12.25V3.5Zm1.5 0v8.75h7.25V5.07H8.78a1.75 1.75 0 0 1-1.24-.51L6.51 3.5H4.25Z"/></svg>`
 
@@ -1279,6 +1281,36 @@ function kandidatenAufklappHtml(kandidaten, ohneStart = []) {
       ${listeGruppe('Ohne Server', ohneStart)}
     </div>
   </details>`
+}
+
+/** Schwere Läufe (`devhub run`). Nur sichtbar, solange etwas läuft oder wartet. */
+function rendereWarteschlange() {
+  const el = $('#warteschlange')
+  // Ein offenes Menü ginge beim Neuzeichnen zu.
+  if (!el || el.querySelector('details.menu[open]')) return
+  const { running = [], waiting = [] } = zustand.daten?.queue ?? {}
+  const zeile = (t, platz) => `<div class="zeile">
+    <span class="punkt${t.startedAt ? ' laeuft' : ''}"></span>
+    <span class="power">${
+      platz > 1
+        ? `<button type="button" class="knopf symbol" data-aktion="vorziehen" data-projekt="${h(t.id)}" title="Als Nächstes starten" aria-label="${h(t.label)} vorziehen">${iconVor}</button>`
+        : ''
+    }</span>
+    <span class="name"><span class="name-text"><span title="${h(t.label)}">${h(t.label)}</span></span></span>
+    <span class="adr aus" title="${h(t.cwd)}">${h(t.cwd.split('/').slice(-2).join('/'))}</span>
+    <span class="meta">${t.startedAt ? `läuft ${dauer(t.startedAt)}` : `wartet ${dauer(t.queuedAt)}`}</span>
+    <span class="aktionen">${
+      t.startedAt ? aktionenMenu([menuKnopf('Platz freigeben', { aktion: 'platz-frei', projekt: t.id })]) : ''
+    }</span>
+  </div>`
+  const html =
+    listeGruppe('Schwerer Lauf', running.map((t) => zeile(t, 0))) +
+    listeGruppe('Warteschlange', waiting.map((t, i) => zeile(t, i + 1)))
+  // Nur bei Änderung: Neuzeichnen nähme dem Knopf den Tastaturfokus.
+  if (html === zustand.schlangenHtml) return
+  zustand.schlangenHtml = html
+  el.innerHTML = html
+  el.hidden = !html
 }
 
 function rendereUebersicht() {
@@ -2353,6 +2385,7 @@ async function laden({ ohneRoute = false, ruhig = false, erzwingen = false } = {
   try {
     const daten = await api('/api/overview?memory=1')
     zustand.daten = daten
+    rendereWarteschlange()
 
     const listeNeu = listenSignaturVon(daten)
     const fussNeu = fussSignaturVon(daten)
@@ -3177,6 +3210,13 @@ async function aktionAusfuehren(aktion, kontext = {}, knopf = null) {
       return handle(knopf, () => api(`/api/projects/${encodeURIComponent(projekt)}/up`, koerper()))
     case 'stopp':
       return handle(knopf, () => api(`/api/projects/${encodeURIComponent(projekt)}/down`, koerper()))
+    case 'vorziehen':
+      return handle(knopf, () => api(`/api/queue/${encodeURIComponent(projekt)}/first`, { method: 'POST', body: '{}' }))
+    case 'platz-frei':
+      return handle(knopf, async () => {
+        const { label } = await api(`/api/queue/${encodeURIComponent(projekt)}/free`, { method: 'POST', body: '{}' })
+        zeigeOk(`Platz frei, der Nächste startet. Beendet ist „${label}“ damit nicht.`)
+      })
     case 'neu':
       return handle(knopf, () => api(`/api/projects/${encodeURIComponent(projekt)}/restart`, koerper()))
     case 'aufnehmen':

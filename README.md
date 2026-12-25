@@ -86,6 +86,8 @@ in dem du gerade stehst. Ohne Argument gilt ebenfalls das aktuelle Verzeichnis.
 | `devhub link [projekt]` | `AGENTS.md` und `CLAUDE.md` per Symlink verbinden |
 | `devhub devices` | Testgeräte: bereit, dunkel, gesperrt oder nicht erreichbar, und wer sie belegt |
 | `devhub device <aktion>` | Gerät belegen, freigeben, Schirm aus und an, siehe [Testgeräte](#testgeräte) |
+| `devhub run -- <befehl>` | Schweren Lauf anstellen, siehe [Schwere Läufe](#schwere-läufe) |
+| `devhub queue` | Was läuft, wer wartet. `first <kennung>` zieht vor, `free <kennung>` gibt den Platz eines hängenden Laufs frei |
 | `devhub service install` | launchd-Dienst (neu) laden, `uninstall` entfernt ihn |
 
 `dev` ist dasselbe wie `devhub`. `devhub help` zeigt alles auf einen Blick.
@@ -238,6 +240,28 @@ Geräte dürfen dunkel bleiben, denn ein entsperrtes Telefon mit schwarzem Schir
 Xcode). Sie zeigt die Geräte mit Zustand und Belegung und schaltet den Schirm der Testgeräte. Hat eine
 Sitzung das Gerät belegt, fragt sie vorher nach. Abgefragt wird nur, solange das Fenster offen ist, damit
 keine Messung am Telefon gestört wird. „Beim Anmelden starten" steht hinter dem Zahnrad.
+
+## Schwere Läufe
+
+Mehrere volle Testsuiten oder Renderings zugleich legen den Rechner lahm. Über devhub laufen sie nacheinander:
+
+```bash
+devhub run -- npm test                 # anstellen und starten, sobald er dran ist
+devhub queue                           # was läuft, wer wartet
+devhub queue first 3fa91c              # diesen Lauf vorziehen
+devhub queue free 3fa91c               # ein Lauf hängt: Platz freigeben, ohne ihn zu beenden
+```
+
+- **Schwer ist**, was den Rechner länger als etwa eine Minute auslastet. Alles andere läuft ohne Anstellen.
+- **Immer nur einer, der Reihe nach.**
+- **Kein Verwalter.** Die Schlange funktioniert auch, wenn der Hub nicht läuft. Stirbt ein Lauf, ist sein Platz
+  frei: Gezählt werden nur Prozesse, die es laut `ps` noch gibt (PID und Startzeit).
+- **Kein Zeitlimit.** Wer wartet, wartet. `HEAVY_SLOT_HELD=1` vor dem Befehl umgeht die Schlange. devhub setzt die
+  Variable selbst für alles, was unter `devhub run` läuft, damit ein Lauf nicht auf sich selbst wartet.
+- **Agenten starten solche Läufe im Hintergrund.** Das Warten zählt sonst gegen das Zeitlimit ihres Befehls.
+
+Werkzeuge können sich selbst anmelden: `devhub queue hold <wer>` meldet `wait …`, dann `ok` und hält den
+Platz, bis seine Standardeingabe zugeht.
 
 ## Die Oberfläche
 

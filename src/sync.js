@@ -157,7 +157,13 @@ Nummer - der Unterschied fällt erst auf, wenn Login/Daten fehlen.
 
 ### Mehrere Prozesse
 Ein \`devhub up\` startet alle Rollen des Profils (z. B. web+api). Nicht nur das
-Frontend von Hand nachziehen.`
+Frontend von Hand nachziehen.
+
+### Schwere Läufe
+Was den Rechner länger als etwa eine Minute auslastet (volle Testsuite, großer Bau,
+Video-Rendern), läuft über die Warteschlange: \`devhub run -- <befehl>\`.
+**Immer im Hintergrund starten**, das Warten zählt als Laufzeit. Alles Kürzere, etwa
+einzelne Testdateien, läuft ohne. \`devhub queue\` zeigt, wer läuft und wartet. Nicht umgehen, nicht vorziehen.`
 
 /** Der Claude-Code-Mod liegt im Repo; Claude Code lädt ihn direkt von dort. */
 export const claudeModDir = join(repoRoot, 'claude-mod')

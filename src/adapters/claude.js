@@ -97,6 +97,7 @@ export function hookScript(devBin) {
 set -euo pipefail
 eingabe=$(cat)
 kommando=$(printf '%s' "$eingabe" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("tool_input",{}).get("command",""))' 2>/dev/null || true)
+kommando=\${kommando//npx vitest/}
 
 case "$kommando" in
   ${caseGlobs()})

@@ -2,7 +2,7 @@ import http from 'node:http'
 import { join } from 'node:path'
 import { repoRoot } from '../paths.js'
 import { serveStatic } from '../http/files.js'
-import { routes } from './api.js'
+import { forgetOverview, routes } from './api.js'
 import { timestamp } from '../util/fmt.js'
 
 const UI_DIR = join(repoRoot, 'ui')
@@ -93,7 +93,10 @@ export function createHub() {
       try {
         const params = path.match(route.pattern).slice(1).map(decodeURIComponent)
         const body = req.method === 'POST' ? await readBody(req) : {}
-        const result = await route.handler(req, params, url.searchParams, body)
+        const result = await route.handler(req, params, url.searchParams, body).finally(() => {
+          // Wer gerade etwas geschaltet hat, will danach nicht den alten Stand sehen.
+          if (req.method !== 'GET') forgetOverview()
+        })
         return sendJson(res, 200, result)
       } catch (err) {
         console.error(`${timestamp()} devhub  ${req.method} ${path}: ${err.message}`)
@@ -123,6 +126,8 @@ export function startHub({ port }) {
       process.on(signal, () => {
         console.log(`${timestamp()} devhub  beendet sich - die Dev-Server laufen weiter`)
         server.close(() => process.exit(0))
+        // Eine hängende Anfrage soll das Beenden nicht aufhalten, sonst scheitert das Neuladen.
+        setTimeout(() => server.closeAllConnections(), 1000)
       })
     }
   })
