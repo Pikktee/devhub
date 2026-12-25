@@ -283,11 +283,12 @@ devhub remote          # Zustand und gekoppelte Geräte, abmelden mit `unpair <k
 | `GET /remote/ping` | Antwortet, sonst nichts (ohne Schlüssel) |
 | `POST /remote/pair` | `{code, name}` gegen `{token}` tauschen (ohne Schlüssel) |
 | `GET /remote/state` | Server und Warteschlange |
-| `GET /remote/devices` | Android-Testgeräte |
+| `GET /remote/devices` | Geräte. iPhone und iPad fehlen, solange `asking` wahr ist |
 | `POST /remote/servers/<name>/up`, `down`, `restart` | `{profile}` |
 | `POST /remote/queue/<kennung>/first`, `free` | Vorziehen, Platz freigeben |
 | `POST /remote/queue/<kennung>/move` | `{before: "<kennung>"}` davor einordnen, ohne `before` ans Ende |
 | `POST /remote/devices/<id>/display` | `{display: "on"\|"off", force}` |
+| `POST /remote/devices/<id>/screenshot` | Was gerade zu sehen ist: `{jpeg}` in Base64, `{force}` übergeht eine Belegung |
 | `POST /remote/unpair` | Das eigene Gerät abmelden |
 
 Alles andere braucht `Authorization: Bearer <token>`. Dateien, Regeln, Logs und Einstellungen gibt es dort nicht.

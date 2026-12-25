@@ -8,6 +8,7 @@ struct Device: Decodable, Identifiable, Equatable {
         let owner: String
         let note: String?
         let until: Double
+        let sessionTitle: String?
     }
 
     let id: String
@@ -27,6 +28,8 @@ struct Server: Identifiable, Equatable {
     let project: String
     let profile: String
     let title: String
+    /// Name der Claude-Sitzung. Worktrees heißen oft wie gewürfelt.
+    let session: String?
     let state: String
     let url: URL?
     /// Nicht von devhub gestartet. Der Hub beendet nur, was ihm gehört, also gibt es hier keine Knöpfe.
@@ -46,12 +49,20 @@ struct Run: Decodable, Identifiable, Equatable {
     let label: String
     let cwd: String
     let startedAt: String?
+    let project: String?
+    let worktree: String?
+    let sessionTitle: String?
 
     var since: Date? { startedAt.flatMap(Date.init(hubTime:)) }
 
     /// Der Hub hängt oft den ganzen Pfad an den Namen; hier steht der Ordner in der zweiten Zeile.
-    var title: String { label.replacing(" in \(cwd)", with: "") }
-    var folder: String { cwd.split(separator: "/").suffix(2).joined(separator: "/") }
+    private var name: String { label.replacing(" in \(cwd)", with: "").replacing(#/^(ba|z)?sh -l?c /#, with: "") }
+    var title: String { sessionTitle ?? name }
+    var place: String {
+        let folder = project.map { [$0, worktree].compactMap(\.self).joined(separator: " · ") }
+            ?? cwd.split(separator: "/").suffix(2).joined(separator: "/")
+        return sessionTitle == nil ? folder : "\(name) · \(folder)"
+    }
 }
 
 struct Overview: Decodable {
@@ -66,6 +77,7 @@ struct Overview: Decodable {
         }
         let name: String
         let title: String
+        let sessionTitle: String?
         let adopted: Bool
         let profiles: [Profile]
     }
@@ -81,6 +93,7 @@ struct Overview: Decodable {
                     project: project.name,
                     profile: profile.profile,
                     title: profile.profile == "default" ? project.title : "\(project.title) · \(profile.profile)",
+                    session: project.sessionTitle,
                     state: profile.state,
                     url: page?.url.flatMap(URL.init(string:)),
                     foreign: profile.processes.contains { $0.foreign == true },

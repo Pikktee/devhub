@@ -8,7 +8,7 @@ struct QueueSection: View {
         if !work.running.isEmpty || !work.waiting.isEmpty {
             SectionTitle("Schwere Läufe")
             ForEach(work.running) { run in
-                WorkRow(id: run.id, title: run.title, detail: "Läuft\(run.since.map { " seit \($0.age())" } ?? "") · \(run.folder)", color: .green, help: run.cwd, work: work) {
+                WorkRow(id: run.id, title: run.title, detail: "Läuft\(run.since.map { " seit \($0.age())" } ?? "") · \(run.place)", color: .green, help: run.cwd, work: work) {
                     Menu {
                         // Der Lauf selbst geht weiter; das ist für einen, der hängt.
                         Button("Platz freigeben") { Task { await work.perform(.free, on: run) } }
@@ -21,7 +21,7 @@ struct QueueSection: View {
                 }
             }
             ForEach(Array(work.waiting.enumerated()), id: \.element.id) { index, run in
-                WorkRow(id: run.id, title: run.title, detail: "Wartet, Platz \(index + 1) · \(run.folder)", color: .secondary.opacity(0.35), help: run.cwd, work: work) {
+                WorkRow(id: run.id, title: run.title, detail: "Wartet, Platz \(index + 1) · \(run.place)", color: .secondary.opacity(0.35), help: run.cwd, work: work) {
                     if index > 0 {
                         IconButton("arrow.up", "\(run.title) vorziehen") { await work.perform(.first, on: run) }
                     }
@@ -87,7 +87,7 @@ private struct ServerRow: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        WorkRow(id: server.id, title: server.title, detail: detail, color: color, help: server.url?.absoluteString ?? "", work: work) {
+        WorkRow(id: server.id, title: server.session ?? server.title, detail: server.session == nil ? detail : "\(detail) · \(server.title)", color: color, help: server.url?.absoluteString ?? "", work: work) {
             if server.isStopped {
                 IconButton("play", "\(server.title) starten") { await work.perform(.up, on: server) }
             } else {

@@ -3,8 +3,9 @@ import http from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { configDir } from './paths.js'
-import { listDevices, setDisplay } from './devices/index.js'
+import { listDevices, screenshot, setDisplay } from './devices/index.js'
 import { freeSlot, moveBefore, moveToFront } from './queue.js'
+import { activeClaims } from './devices/claims.js'
 import { describeProject } from './discovery.js'
 import { load as loadRegistry, withLock } from './registry.js'
 import { down, restart, up } from './supervisor.js'
@@ -122,10 +123,16 @@ export const publicText = (text) =>
 
 /** Nur, was die Fernbedienung anzeigt: keine Pfade, keine Befehle, keine Logs. */
 export function remoteView({ projects, queue }) {
-  const run = (t) => {
-    const folder = t.cwd.split('/').slice(-2).join('/')
-    return { id: t.id, label: withoutHome(t.label.replace(` in ${t.cwd}`, '')), folder, queuedAt: t.queuedAt, startedAt: t.startedAt }
-  }
+  const run = (t) => ({
+    id: t.id,
+    label: withoutHome(t.label.replace(` in ${t.cwd}`, '').replace(/^(ba|z)?sh -l?c /, '')),
+    session: t.sessionTitle ?? null,
+    project: t.project ?? null,
+    worktree: t.worktree ?? null,
+    folder: t.cwd.split('/').slice(-2).join('/'),
+    queuedAt: t.queuedAt,
+    startedAt: t.startedAt
+  })
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
     servers: projects
@@ -134,6 +141,7 @@ export function remoteView({ projects, queue }) {
         p.profiles.map((profile) => ({
           name: p.name,
           title: p.title,
+          session: p.sessionTitle ?? null,
           profile: profile.profile,
           state: profile.state,
           startedAt: profile.since ?? null,
@@ -144,10 +152,44 @@ export function remoteView({ projects, queue }) {
   }
 }
 
-const remoteDevice = ({ id, name, model, os, platform, state, panel, test, problem, claim }) => ({
+const remoteDevice = ({ id, name, model, os, platform, state, panel, test, problem, claim, screenshot }) => ({
   id, name, model, os, platform, state, panel, test, problem,
-  claim: claim && { until: claim.until, note: claim.note || claim.owner.split('/').at(-1) }
+  screenshot: Boolean(screenshot) && state !== 'nicht erreichbar',
+  claim: claim && { until: claim.until, note: claim.note || null, by: claim.sessionTitle || claim.owner.split('/').at(-1) }
 })
+
+const APPLE_FRESH_MS = 20_000
+const APPLE_KEEP_MS = 2 * 60_000
+const apple = { at: 0, devices: [], asking: null }
+
+/** iPhone und iPad antworten erst nach bis zu 20 s. Es kommt sofort, was bekannt ist, gefragt wird nebenher. */
+function appleDevices() {
+  if (!apple.asking && Date.now() > apple.at + APPLE_FRESH_MS) {
+    apple.asking = listDevices({ android: false })
+      .then((devices) => Object.assign(apple, { devices, at: Date.now() }))
+      .catch((err) => console.error(`${timestamp()} devhub  Fernbedienung, Apple-Geräte: ${err.message}`))
+      .finally(() => (apple.asking = null))
+  }
+  const known = Date.now() < apple.at + APPLE_KEEP_MS
+  return { devices: known ? apple.devices : [], asking: !known }
+}
+
+async function deviceById(id) {
+  const found = apple.devices.find((d) => d.id === id) ?? (await listDevices({ apple: false })).find((d) => d.id === id)
+  if (!found) throw fail(404, 'Das Gerät ist nicht mehr da.')
+  return found
+}
+
+/** Belegt heißt: erst fragen. Die Meldung nennt, wofür, nicht den Pfad. */
+async function unlessClaimed(device, act) {
+  try {
+    return await act()
+  } catch (err) {
+    if (err.status !== 409) throw err
+    const claim = activeClaims()[device.id]
+    throw fail(409, `${device.name} ist gerade belegt${claim?.note ? `: ${claim.note}` : ''}.`)
+  }
+}
 
 const jobs = new Map()
 const jobKey = (name, profile) => `${name}#${profile}`
@@ -192,11 +234,28 @@ async function operate(action, name, profile, waitMs = 5000) {
   return Promise.race([running, late]).finally(() => clearTimeout(timer))
 }
 
+const OWNER = 'devhub-Fernbedienung'
 const profileOf = (body) => (typeof body.profile === 'string' ? body.profile : 'default')
 
 /** Alles, was von außen geht. Was hier fehlt, gibt es nicht. */
 const actions = [
-  ['GET', /^\/remote\/devices$/, async () => ({ devices: (await listDevices({ apple: false })).map(remoteDevice) })],
+  [
+    'GET',
+    /^\/remote\/devices$/,
+    async () => {
+      const ios = appleDevices()
+      return { devices: [...(await listDevices({ apple: false })), ...ios.devices].map(remoteDevice), asking: ios.asking }
+    }
+  ],
+  [
+    'POST',
+    /^\/remote\/devices\/([^/]+)\/screenshot$/,
+    async ([id], body) => {
+      const device = await deviceById(id)
+      const image = await unlessClaimed(device, () => screenshot(device, { owner: OWNER, force: body.force === true }))
+      return { name: device.name, jpeg: image.toString('base64') }
+    }
+  ],
   ['POST', /^\/remote\/servers\/([^/]+)\/up$/, ([name], body) => operate('up', name, profileOf(body))],
   ['POST', /^\/remote\/servers\/([^/]+)\/down$/, ([name], body) => operate('down', name, profileOf(body))],
   ['POST', /^\/remote\/servers\/([^/]+)\/restart$/, ([name], body) => operate('restart', name, profileOf(body))],
@@ -207,14 +266,8 @@ const actions = [
     'POST',
     /^\/remote\/devices\/([^/]+)\/display$/,
     async ([id], body) => {
-      const device = (await listDevices({ apple: false })).find((d) => d.id === id)
-      if (!device) throw fail(404, 'Das Gerät ist nicht mehr da.')
-      try {
-        await setDisplay(device, body.display === 'on' ? 'on' : 'off', { owner: 'devhub-Fernbedienung', force: body.force === true })
-      } catch (err) {
-        if (err.status !== 409) throw err
-        throw fail(409, `${device.name} ist gerade belegt: ${device.claim ? remoteDevice(device).claim.note : 'eine andere Sitzung'}.`)
-      }
+      const device = await deviceById(id)
+      await unlessClaimed(device, () => setDisplay(device, body.display === 'on' ? 'on' : 'off', { owner: OWNER, force: body.force === true }))
     }
   ]
 ]

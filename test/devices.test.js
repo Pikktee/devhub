@@ -16,6 +16,10 @@ if [ "$1" = devices ]; then
   printf 'List of devices attached\\nTEST1 device usb:1 model:Eins\\nALLTAG device usb:2 model:Zwei\\n10.0.0.5:5555 device model:Eins\\n'
   exit 0
 fi
+if [ "$3" = exec-out ]; then echo $2 >>"$0.bilder"; base64 -d <<B64
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+B64
+exit 0; fi
 serial=$2; [ "$serial" = 10.0.0.5:5555 ] && serial=TEST1
 case "$4" in
   *ro.serialno*) echo $serial ;;
@@ -32,7 +36,7 @@ process.env.ADB = adb
 process.env.SCRCPY = '/usr/bin/true'
 
 const parse = await import('../src/devices/parse.js')
-const { listDevices, markAsTest, setDisplay } = await import('../src/devices/index.js')
+const { listDevices, markAsTest, screenshot, setDisplay } = await import('../src/devices/index.js')
 const { activeClaims, claim, release } = await import('../src/devices/claims.js')
 const { createHub } = await import('../src/server/index.js')
 const registryStore = await import('../src/registry.js')
@@ -118,6 +122,16 @@ test('dunkel bleibt nur ein eingetragenes Testgerät, und nur wenn es nicht eins
   await assert.rejects(setDisplay(await byId('ALLTAG'), 'off', { owner: '/a' }), /gesperrt/)
   registryStore.save(registryStore.load())
   assert.deepEqual(registryStore.load().settings.devices.test, ['TEST1', 'ALLTAG'])
+})
+
+test('ein Bildschirmfoto kommt als JPEG und achtet die Belegung', async () => {
+  const device = (await android()).find((d) => d.id === 'TEST1')
+  await claim(device, { owner: '/a', note: 'Messung' })
+  await assert.rejects(screenshot(device, { owner: '/b' }), { status: 409 })
+  const jpeg = await screenshot(device, { owner: '/b', force: true })
+  assert.deepEqual([...jpeg.subarray(0, 3)], [0xff, 0xd8, 0xff])
+  await release(device, { owner: '/a' })
+  await assert.rejects(screenshot({ ...device, screenshot: false }, { owner: '/b' }), /keine Bildschirmfotos/)
 })
 
 test('die Schnittstelle meldet eine fremde Belegung als 409 und ein fremdes Gerät als 404', async (t) => {

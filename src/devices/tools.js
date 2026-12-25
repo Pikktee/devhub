@@ -44,4 +44,14 @@ export async function run(file, args, { timeout = 15000 } = {}) {
   }
 }
 
+/** Wie `run`, aber für Bilder: Als Text gelesen wären sie zerstört. */
+export async function runBinary(file, args, { timeout = 15000 } = {}) {
+  if (!file) return null
+  try {
+    return (await exec(file, args, { timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' })).stdout
+  } catch {
+    return null
+  }
+}
+
 export const shell = (serial, command, options) => run(adbPath(), ['-s', serial, 'shell', command], options)

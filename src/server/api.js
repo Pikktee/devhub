@@ -27,6 +27,7 @@ import { assertOpenablePath, openLocalPath } from '../open.js'
 import { listDevices, setDisplay } from '../devices/index.js'
 import { claim, release } from '../devices/claims.js'
 import { freeSlot, moveToFront, snapshot } from '../queue.js'
+import { placeOf, titleOfFolder } from '../sessions.js'
 import { createCode, remoteStatus, setRemote, unpair } from '../remote.js'
 import { bonjourHost, lanAddress, networkHostFor } from '../net.js'
 
@@ -37,6 +38,13 @@ function pendingWorktreesOf(registry, project) {
   return listWorktrees(project.path)
     .filter((w) => !w.missing && !started.has(w.path))
     .map((w) => ({ path: w.path, branch: w.branch, label: registryStore.worktreeLabel(w) }))
+}
+
+/** Die Schlange, dazu wo und in welcher Sitzung jeder Lauf entstand. */
+async function describedQueue() {
+  const { running, waiting } = await snapshot()
+  const described = (ticket) => ({ ...ticket, ...placeOf(ticket) })
+  return { running: running.map(described), waiting: waiting.map(described) }
 }
 
 async function projectPayload(registry, project, { withMemory = false } = {}) {
@@ -75,6 +83,7 @@ async function projectPayload(registry, project, { withMemory = false } = {}) {
     // Ordner seiner Worktrees, damit der Mod eine Sitzung darin erkennt, auch
     // bevor sie gestartet wurde.
     worktree: project.worktree ?? null,
+    sessionTitle: project.worktree ? titleOfFolder(project.path) : null,
     worktrees: project.worktrees ?? [],
     worktreeData: Boolean(project.worktreeConfig?.daten?.length),
     pendingWorktrees: pendingWorktreesOf(registry, project),
@@ -157,7 +166,7 @@ export async function overview({ withMemory = false } = {}) {
       conflicts: conflicts.length
     },
     conflicts,
-    queue: await snapshot(),
+    queue: await describedQueue(),
     projects
   }
 }
@@ -200,6 +209,7 @@ export const routes = [
       claim: await claim(await deviceById(id), {
         ...deviceCaller(body),
         note: String(body.note ?? ''),
+        session: typeof body.session === 'string' ? body.session : null,
         hours: Number(body.hours ?? 2)
       })
     })
@@ -215,7 +225,7 @@ export const routes = [
   {
     method: 'GET',
     pattern: /^\/api\/queue$/,
-    handler: async () => snapshot()
+    handler: async () => describedQueue()
   },
   {
     method: 'POST',

@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as registryStore from '../registry.js'
+import { placeOf } from '../sessions.js'
 import { activeClaims, assertFree } from './claims.js'
 import { displayOff, displayOn, panelPower } from './display.js'
 import { groupByHardware, parseAdbDevices, parseLocked, parseLockState, readiness } from './parse.js'
-import { adbPath, deviceSettings, run, shell } from './tools.js'
+import { adbPath, deviceSettings, run, runBinary, shell } from './tools.js'
 
 const HINTS = {
   dunkel: 'devhub device ready',
@@ -42,6 +43,7 @@ async function androidDevices(test) {
         model,
         os: `Android ${os}`,
         test: isTest,
+        screenshot: true,
         panel,
         state: readiness({
           reachable: true,
@@ -117,18 +119,23 @@ async function appleDevices(test) {
         os: `iOS ${entry.deviceProperties?.osVersionNumber}`,
         test: test.includes(entry.identifier),
         state: readiness({ reachable: locked !== null, locked }),
+        // iPadOS 17 lehnt Bildschirmfotos ab (iPad 6, 2026-12-25), neuere Geräte melden die Fähigkeit.
+        screenshot: Number.parseInt(entry.deviceProperties?.osVersionNumber, 10) > 17,
         problem: null
       }
     })
   )
 }
 
+const described = (claim) =>
+  claim ? { ...claim, sessionTitle: placeOf({ cwd: claim.owner, session: claim.session }).sessionTitle } : null
+
 /** Alle Geräte mit Zustand und Belegung. `apple: false` spart die Sekunden, die devicectl braucht. */
-export async function listDevices({ apple = true } = {}) {
+export async function listDevices({ apple = true, android: withAndroid = true } = {}) {
   const test = deviceSettings().test ?? []
-  const [android, ios] = await Promise.all([androidDevices(test), apple ? appleDevices(test) : []])
+  const [android, ios] = await Promise.all([withAndroid ? androidDevices(test) : [], apple ? appleDevices(test) : []])
   const claims = activeClaims()
-  return [...android, ...ios].map((device) => withHint({ ...device, claim: claims[device.id] ?? null }))
+  return [...android, ...ios].map((device) => withHint({ ...device, claim: described(claims[device.id]) }))
 }
 
 /** Umschalten stört eine laufende Messung, auch das Einschalten. Deshalb gilt die Belegung für beides. */
@@ -154,4 +161,27 @@ export async function markAsTest(device, on) {
     registry.settings.devices = { ...devices, test: [...test] }
     registryStore.save(registry)
   })
+}
+
+/**
+ * Was gerade auf dem Gerät zu sehen ist, als JPEG. Geht auch bei dunklem Schirm. Eine Belegung gilt
+ * hier ebenfalls, denn das Aufnehmen kostet das Gerät Rechenzeit. Auf dem Mac bleibt nichts liegen.
+ */
+export async function screenshot(device, { owner, force = false }) {
+  if (!device.screenshot) throw Object.assign(new Error(`${device.name} kann keine Bildschirmfotos liefern.`), { status: 400 })
+  if (!force) assertFree(device, owner)
+  const dir = mkdtempSync(join(tmpdir(), 'devhub-bild-'))
+  const png = join(dir, 'bild.png')
+  const jpeg = join(dir, 'bild.jpg')
+  try {
+    if (device.platform === 'android') writeFileSync(png, (await runBinary(adbPath(), ['-s', device.serial, 'exec-out', 'screencap', '-p'])) ?? '')
+    else await run('/usr/bin/xcrun', ['devicectl', 'device', 'capture', 'screenshot', '--device', device.id, '--destination', png, '--timeout', '20'], { timeout: 25_000 })
+    // Drei Megabyte PNG wären unterwegs zu viel
+    await run('/usr/bin/sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '75', '-Z', '1600', png, '--out', jpeg])
+    return readFileSync(jpeg)
+  } catch {
+    throw Object.assign(new Error(`${device.name} hat kein Bild geliefert. Ist es entsperrt und erreichbar?`), { status: 502 })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }

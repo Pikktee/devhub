@@ -845,7 +845,7 @@ async function cmdDevice([action, wanted], flags) {
     console.log(`${device.name}: ${now === 'off' ? 'Schirm aus, das Gerät bleibt wach und entsperrt.' : 'Schirm an.'}`)
   } else if (action === 'claim') {
     const hours = flags.hours === undefined ? 2 : Number(flags.hours)
-    await claim(device, { owner, force, hours, note: typeof flags.note === 'string' ? flags.note : '' })
+    await claim(device, { owner, force, hours, note: typeof flags.note === 'string' ? flags.note : '', session: process.env.CLAUDE_CODE_SESSION_ID })
     console.log(`${device.name} belegt für ${hours} h`)
   } else if (action === 'release') {
     await release(device, { owner, force })

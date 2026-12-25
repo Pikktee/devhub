@@ -148,8 +148,9 @@ private struct ClaimLine: View {
 
     var body: some View {
         let until = Date(timeIntervalSince1970: claim.until / 1000).formatted(date: .omitted, time: .shortened)
-        let what = claim.note.flatMap { $0.isEmpty ? nil : $0 } ?? (claim.owner as NSString).lastPathComponent
-        Text("Belegt bis \(until): \(what)")
+        let who = claim.sessionTitle ?? (claim.owner as NSString).lastPathComponent
+        let why = claim.note.flatMap { $0.isEmpty ? nil : " (\($0))" } ?? ""
+        Text("Belegt bis \(until) von \(who)\(why)")
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(2)

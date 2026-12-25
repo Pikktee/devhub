@@ -118,6 +118,8 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
     id: randomBytes(3).toString('hex'),
     label,
     cwd,
+    // Damit steht da später der Name der Sitzung statt des Ordners
+    session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
     queuedAt: new Date().toISOString(),
     startedAt: null,
     processes: [await identify(process.pid)]

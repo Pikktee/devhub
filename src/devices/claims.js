@@ -38,11 +38,11 @@ function change(device, { owner, force = false }, edit) {
   )
 }
 
-export async function claim(device, { owner, note = '', hours = 2, force = false }) {
+export async function claim(device, { owner, note = '', hours = 2, session = null, force = false }) {
   if (!Number.isFinite(hours) || hours <= 0 || hours > 24)
     throw Object.assign(new Error('Stunden: eine Zahl zwischen 0 und 24'), { status: 400 })
   return change(device, { owner, force }, (claims) => {
-    claims[device.id] = { owner, note, until: Date.now() + hours * 3600_000 }
+    claims[device.id] = { owner, note, session, until: Date.now() + hours * 3600_000 }
   })
 }
 
