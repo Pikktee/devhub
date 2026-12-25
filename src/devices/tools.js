@@ -15,7 +15,7 @@ export const deviceSettings = () => registryStore.load().settings.devices ?? {}
  * adb und scrcpy sind keine Abhängigkeiten: devhub benutzt sie, wenn sie da sind.
  * Unter launchd fehlt ANDROID_HOME, deshalb geht der Pfad auch über die Einstellung.
  */
-function findTool(name, candidates) {
+export function findTool(name, candidates) {
   const onPath = childPath()
     .split(delimiter)
     .map((dir) => join(dir, name))

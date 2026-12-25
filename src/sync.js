@@ -163,7 +163,9 @@ Frontend von Hand nachziehen.
 Was den Rechner länger als etwa eine Minute auslastet (volle Testsuite, großer Bau,
 Video-Rendern), läuft über die Warteschlange: \`devhub run -- <befehl>\`.
 **Immer im Hintergrund starten**, das Warten zählt als Laufzeit. Alles Kürzere, etwa
-einzelne Testdateien, läuft ohne. \`devhub queue\` zeigt, wer läuft und wartet. Nicht umgehen, nicht vorziehen.`
+einzelne Testdateien, läuft ohne. \`devhub queue\` zeigt, wer läuft und wartet. Nicht umgehen, nicht vorziehen.
+Neben einem langen Lauf startet nach 5 Minuten der nächste. Nur Tempo-Messungen brauchen den
+Rechner für sich: \`devhub run --allein -- <befehl>\`.`
 
 /** Der Claude-Code-Mod liegt im Repo; Claude Code lädt ihn direkt von dort. */
 export const claudeModDir = join(repoRoot, 'claude-mod')

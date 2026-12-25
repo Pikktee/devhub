@@ -13,6 +13,7 @@ import { isAlive, listenerOn, listeningPortsOfGroup, memoryOfGroup, ownsGroup, p
 import { tailLog } from './logs.js'
 import { logLine, openLog, startProcess, stopGroup } from './runners/process.js'
 import { composeDown, composeServices, composeUp, dockerAvailable } from './runners/compose.js'
+import { frontOf, phoneUrlOf } from './phone-url.js'
 
 /** Ein `/` im Namen führte aus dem Log-Ordner hinaus - er wird zum Teil des Dateinamens. */
 const fileSafe = (part) => String(part).replaceAll('/', '%2F')
@@ -384,6 +385,7 @@ export async function sinceOf({ state, startedAt, processes }) {
 
 export async function instanceStatus(project, profile, recorded, { withMemory = false } = {}) {
   const specs = project.profiles[profile] ?? []
+  const front = frontOf(specs)
   const processes = []
   for (const spec of specs) {
     const rec = recorded?.processes?.find((p) => p.name === spec.name)
@@ -397,6 +399,7 @@ export async function instanceStatus(project, profile, recorded, { withMemory = 
       port: spec.port,
       url: spec.url,
       networkUrl: spec.networkUrl,
+      phoneUrl: spec === front ? phoneUrlOf(spec.port) : null,
       networkListening: listening && networkHost ? await probePort(spec.port, { hosts: [networkHost] }) : false,
       paths: spec.paths,
       pid: rec?.pid,

@@ -4,7 +4,8 @@ import { instance, repoRoot } from '../paths.js'
 import { serveStatic } from '../http/files.js'
 import { forgetOverview, monitor, routes, sharedOverview, systemState } from './api.js'
 import { createAlerts } from '../alerts.js'
-import { keepRemote } from '../remote.js'
+import { keepRemote, tailnetAddress } from '../remote.js'
+import { keepViews } from '../views.js'
 import { trimLogs } from '../logs.js'
 import { timestamp } from '../util/fmt.js'
 
@@ -134,6 +135,7 @@ export function startHub({ port }) {
       console.log(`${timestamp()} devhub  Übersicht auf http://devhub.localhost:${port}`)
       const stopRemote = keepRemote({ overview: sharedOverview, forgetOverview, system: systemState })
       server.once('close', stopRemote)
+      server.once('close', keepViews({ overview: sharedOverview, address: tailnetAddress }))
       // Eine zweite Instanz zum Entwickeln meldete sonst alles doppelt.
       monitor.start(instance === 'default' ? createAlerts() : undefined)
       server.once('close', monitor.stop)

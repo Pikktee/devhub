@@ -1,44 +1,27 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto'
+import { randomBytes, randomInt } from 'node:crypto'
 import http from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
-import { join } from 'node:path'
-import { configDir } from './paths.js'
 import { described, listDevices, screenshot, setDisplay } from './devices/index.js'
 import { freeSlot, moveBefore, moveToFront } from './queue.js'
 import { activeClaims } from './devices/claims.js'
 import { describeProject } from './discovery.js'
-import { load as loadRegistry, withLock } from './registry.js'
+import { load as loadRegistry } from './registry.js'
+import { changeRemote, loadRemote, remoteFile, REMOTE_PORT, sha } from './remote-config.js'
 import { down, restart, up } from './supervisor.js'
 import { timestamp } from './util/fmt.js'
-import { readJson, writeJson } from './util/json.js'
+import { openLink, rememberApp } from './views.js'
 
 /**
  * Fernbedienung: ein zweiter Eingang neben dem Hub, für eine Oberfläche auf einem anderen
  * Rechner im Tailnet. Der Hub selbst bleibt auf 127.0.0.1; er zeigt Regeln, Skills und
  * Dateien. Hier gibt es nur, was in `actions` steht, und nur für gekoppelte Geräte.
  */
-export const remoteFile = join(configDir, 'remote.json')
-export const REMOTE_PORT = 4010
+export { loadRemote, remoteFile, REMOTE_PORT }
 const CODE_MINUTES = 10
 // Ohne 0/O, 1/I/L: Der Code wird abgetippt.
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
 
-const sha = (text) => createHash('sha256').update(text).digest('hex')
 const fail = (status, message) => Object.assign(new Error(message), { status })
-
-export const loadRemote = () => ({ enabled: false, port: REMOTE_PORT, devices: [], code: null, ...readJson(remoteFile, {}) })
-
-function change(edit) {
-  return withLock(
-    async () => {
-      const config = loadRemote()
-      const result = edit(config)
-      writeJson(remoteFile, config, { mode: 0o600 })
-      return result
-    },
-    { file: `${remoteFile}.lock` }
-  )
-}
 
 /** Nur die Tailscale-Adresse (100.64.0.0/10): Das WLAN soll diesen Eingang nicht sehen. */
 export function tailnetAddress(interfaces = networkInterfaces()) {
@@ -49,11 +32,11 @@ export function tailnetAddress(interfaces = networkInterfaces()) {
   return null
 }
 
-export const setRemote = (enabled) => change((config) => void (config.enabled = enabled))
+export const setRemote = (enabled) => changeRemote((config) => void (config.enabled = enabled))
 
 export async function createCode(now = Date.now()) {
   const code = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('')
-  await change((config) => {
+  await changeRemote((config) => {
     config.code = { hash: sha(code), until: now + CODE_MINUTES * 60_000 }
   })
   return code
@@ -82,7 +65,7 @@ export async function pair(code, name, now = Date.now()) {
   const matches = (config) => config.code?.hash === given && now < config.code.until
   const token = randomBytes(32).toString('base64url')
   // Erst ohne Sperre nachsehen: Falsche Codes sollen weder schreiben noch jemanden aufhalten.
-  const ok = matches(loadRemote()) && (await change((config) => {
+  const ok = matches(loadRemote()) && (await changeRemote((config) => {
     if (!matches(config)) return false
     config.code = null
     config.devices.push({
@@ -98,7 +81,7 @@ export async function pair(code, name, now = Date.now()) {
 }
 
 export const unpair = (id) =>
-  change((config) => {
+  changeRemote((config) => {
     const found = config.devices.find((d) => d.id === id)
     config.devices = config.devices.filter((d) => d !== found)
     return found ?? null
@@ -153,7 +136,8 @@ export function remoteView({ projects, queue }) {
           state: profile.state,
           startedAt: profile.since ?? null,
           ...progressOf(p.name, profile),
-          foreign: profile.processes.some((proc) => proc.foreign)
+          foreign: profile.processes.some((proc) => proc.foreign),
+          view: profile.processes.find((proc) => proc.phoneUrl && proc.listening && !proc.foreign)?.phoneUrl ?? null
         }))
       )
   }
@@ -250,6 +234,7 @@ const profileOf = (body) => (typeof body.profile === 'string' ? body.profile : '
 
 /** Alles, was von außen geht. Was hier fehlt, gibt es nicht. */
 const actions = [
+  ['POST', /^\/remote\/open$/, (_params, body, device) => ({ url: openLink(device, body.port, body.path) })],
   [
     'GET',
     /^\/remote\/devices$/,
@@ -309,6 +294,7 @@ export function createRemote({ overview, forgetOverview, system }) {
     }
     const device = deviceOf(req)
     if (!device) throw fail(401, 'Dieses Gerät ist nicht gekoppelt.')
+    await rememberApp(req.headers['x-devhub-app'])
     if (req.method === 'GET' && path === '/remote/state') return remoteView(await overview())
     if (req.method === 'GET' && path === '/remote/system') return remoteSystem(await system())
     if (req.method === 'POST' && path === '/remote/unpair') return void (await unpair(device.id))
@@ -318,7 +304,7 @@ export function createRemote({ overview, forgetOverview, system }) {
       const body = method === 'POST' ? await bodyOf(req) : {}
       if (method === 'POST') console.log(`${timestamp()} devhub  Fernbedienung (${device.name}): ${decodeURIComponent(path.slice(8))}`)
       try {
-        return await run(match.slice(1).map(decodeURIComponent), body)
+        return await run(match.slice(1).map(decodeURIComponent), body, device)
       } finally {
         if (method === 'POST') forgetOverview()
       }

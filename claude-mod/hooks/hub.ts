@@ -10,6 +10,7 @@ export type ApiProcess = {
   role?: string | null
   port?: number | null
   url?: string | null
+  phoneUrl?: string | null
   listening?: boolean
   foreign?: boolean
 }
@@ -136,6 +137,7 @@ export function viewOf(overview: Overview, cwd: string): DevhubView | null {
     role: p.role ?? null,
     port: p.port ?? null,
     url: p.url ?? null,
+    phoneUrl: p.phoneUrl ?? null,
     listening: Boolean(p.listening),
     foreign: Boolean(p.foreign)
   }))
@@ -318,12 +320,13 @@ export function composeText(view: DevhubView): string | undefined {
     return [
       '# devhub: Git-Worktree ohne eigenen Server',
       '',
-      `Diese Sitzung arbeitet in einem Git-Worktree von ${view.displayName.replace(/ · Worktree$/, '')}. Er bekommt eigene Adressen, sobald er mit \`devhub up .\` (im Worktree ausgeführt) gestartet ist; danach gelten \`devhub status .\`, \`devhub logs .\` und \`devhub down .\`.`,
+      `Diese Sitzung arbeitet in einem Git-Worktree von ${view.displayName.replace(/ · Worktree$/, '')}. Er bekommt eigene Adressen, sobald er mit \`devhub up .\` (im Worktree ausgeführt) gestartet ist; danach gelten \`devhub status .\` (nennt auch die Adresse fürs Handy), \`devhub logs .\` und \`devhub down .\`.`,
       'Nicht das Hauptprojekt per Ordnername starten - es zeigt den Code des Hauptprojekts, nicht den dieses Worktrees. Nennt `devhub up .` fehlende Schritte (`.env`-Link, `npm ci`), diese ausführen und erneut starten.'
     ].join('\n')
   }
   const lines = view.processes.filter((p) => p.url).map((p) => `- ${p.name}${p.role ? ` (${p.role})` : ''}: ${p.url}`)
   if (!lines.length) return undefined
+  const phone = view.processes.find((p) => p.phoneUrl)?.phoneUrl
   return [
     '# devhub: Adressen dieses Projekts',
     '',
@@ -333,7 +336,12 @@ export function composeText(view: DevhubView): string | undefined {
     '',
     'Nur diese Adressen benutzen, keine aus Host und Port zusammensetzen und keine anderen Ports raten.',
     `Starten und stoppen ausschließlich mit \`${upCommand(view)}\` bzw. \`devhub down ${view.name}\`, nie selbst einen Dev-Server starten (auch nicht kurz zum Testen).`,
-    `Ob gerade etwas läuft, sagt \`devhub status ${view.name}\`; Fehlerzeilen aus den Server-Logs liefert das Tool mcp__devhub__logs.`
+    `Ob gerade etwas läuft, sagt \`devhub status ${view.name}\`; Fehlerzeilen aus den Server-Logs liefert das Tool mcp__devhub__logs.`,
+    ...(phone
+      ? [
+          `Dieselbe Seite am Handy: ${phone} (nur gekoppelte Geräte, nur solange der Server läuft). Ist etwas zum Ansehen fertig, den Server laufen lassen und diesen Link mit dem passenden Pfad in die Antwort schreiben. Für eigene Prüfungen die Adresse oben nehmen.`
+        ]
+      : [])
   ].join('\n')
 }
 

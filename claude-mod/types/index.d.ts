@@ -4,6 +4,8 @@ export type DevhubProcess = {
   role: string | null
   port: number | null
   url: string | null
+  /** Dieselbe Seite auf einem gekoppelten Handy; nur am Frontend. */
+  phoneUrl?: string | null
   listening: boolean
   foreign: boolean
 }

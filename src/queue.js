@@ -13,9 +13,13 @@ import { measureMemory } from './util/memory.js'
  * Es gibt keinen Verwalter: Jeder Wartende liest selbst die Marken und startet, wenn
  * er dran ist. So hängt kein Testlauf davon ab, dass der Hub läuft.
  *
- * Es läuft immer nur einer, streng der Reihe nach. Eine Stufe „mittel“ für zwei zugleich gab es
- * kurz: Niemand konnte sagen, wo sie anfängt, und eng wird auf 16 GB zuerst der Speicher.
+ * Kurze Läufe gehen nacheinander. Wer länger als LONG_MS läuft (ein Film), hält niemanden mehr auf: Der
+ * Nächste startet daneben, solange genug Speicher frei ist. So muss niemand vorher schätzen, wie lange etwas
+ * dauert. Den langen Lauf dabei zurückzustufen (`taskpolicy -b`) lohnt nicht: Gemessen am 25.12.2026 rendert
+ * ein Film dann nur noch mit einem Achtel des Tempos, und der kurze Lauf gewinnt kaum etwas.
  */
+const LONG_MS = Number(process.env.DEVHUB_LONG_RUN_MS ?? 5 * 60_000)
+const MAX_RUNNING = 3
 export const queueDir = join(stateDir, 'queue')
 const lockFile = join(stateDir, 'queue.lock')
 
@@ -24,6 +28,8 @@ const lockFile = join(stateDir, 'queue.lock')
  * Nach zehn Minuten geht es trotzdem los: Vielleicht gibt den Speicher niemand mehr her.
  */
 const MIN_MEMORY = Number(process.env.DEVHUB_MIN_MEMORY ?? 15)
+/** Neben einem langen Lauf muss mehr frei sein, denn dessen Bedarf schwankt. Hier hilft auch Geduld nicht darüber hinweg. */
+const MIN_MEMORY_BESIDE = MIN_MEMORY && MIN_MEMORY + 10
 const MEMORY_PATIENCE_MS = Number(process.env.DEVHUB_MEMORY_PATIENCE_MS ?? 10 * 60_000)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -116,15 +122,32 @@ export async function snapshot() {
   }
 }
 
+/** So lange lässt ein Lauf, der allein sein will, andere neben einem langen vor. Danach bleibt der Platz für ihn frei. */
+const ALONE_PATIENCE_MS = 60 * 60_000
+
+/** Wer als Nächstes starten darf, oder null. Ob der Speicher reicht, entscheidet sich erst danach. */
+export function nextUp({ running, waiting }, now = Date.now()) {
+  if (!running.length) return waiting[0] ?? null
+  const isLong = (t) => !t.alone && now - Date.parse(t.startedAt) >= LONG_MS
+  if (running.length >= MAX_RUNNING || !running.every(isLong)) return null
+  for (const ticket of waiting) {
+    if (!ticket.alone) return ticket
+    if (now - Date.parse(ticket.queuedAt) > ALONE_PATIENCE_MS) return null
+  }
+  return null
+}
+
 /**
  * Stellt an und kommt zurück, sobald der Platz frei ist. `onWait` erhält die eigene
- * Position und was gerade läuft, aber nur, wenn sich daran etwas ändert.
+ * Position und was gerade läuft, aber nur, wenn sich daran etwas ändert. `alone`: für Messungen,
+ * nichts anderes läuft daneben.
  */
-export async function acquire({ label, cwd = process.cwd(), onWait, signal, pollMs = 1000 }) {
+export async function acquire({ label, alone = false, cwd = process.cwd(), onWait, signal, pollMs = 1000 }) {
   mkdirSync(queueDir, { recursive: true })
   const ticket = {
     id: randomBytes(3).toString('hex'),
-    label,
+    label: alone ? `${label} (allein)` : label,
+    alone,
     cwd,
     // Damit steht da später der Name der Sitzung statt des Ordners
     session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
@@ -160,12 +183,14 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
         writeJson(ticketFile(ticket.id), ticket)
         return null
       }
-      if (!running.length && waiting[0] === own) {
-        turnSince ??= Date.now()
+      if (nextUp({ running, waiting }) === own) {
+        const beside = running.length > 0
+        turnSince = beside ? null : (turnSince ?? Date.now())
         const { available } = MIN_MEMORY ? await measureMemory() : {}
-        if (available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS) {
+        const tooLittle = beside ? available < MIN_MEMORY_BESIDE : available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS
+        if (tooLittle) {
           if (own.waitsFor !== 'memory') writeJson(ticketFile(ticket.id), { ...own, waitsFor: 'memory' })
-          return { position: 1, running, memory: available }
+          return { position: waiting.indexOf(own) + 1, running, memory: available }
         }
         Object.assign(ticket, own, { startedAt: new Date().toISOString(), waitsFor: undefined })
         writeJson(ticketFile(ticket.id), ticket)

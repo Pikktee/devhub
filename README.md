@@ -249,7 +249,7 @@ Anmelden starten" und die [Fernbedienung](#fernbedienung) mit dem Kopplungscode.
 
 ## Schwere Läufe
 
-Mehrere volle Testsuiten oder Renderings zugleich legen den Rechner lahm. Über devhub laufen sie nacheinander:
+Mehrere volle Testsuiten oder Renderings zugleich legen den Rechner lahm. Über devhub stellen sie sich an:
 
 ```bash
 devhub run -- npm test                 # anstellen und starten, sobald er dran ist
@@ -259,7 +259,10 @@ devhub queue free 3fa91c               # ein Lauf hängt: Platz freigeben, ohne 
 ```
 
 - **Schwer ist**, was den Rechner länger als etwa eine Minute auslastet. Alles andere läuft ohne Anstellen.
-- **Immer nur einer, der Reihe nach.**
+- **Kurze nacheinander, lange nebenher.** Läuft etwas länger als fünf Minuten, etwa ein Film, startet der Nächste
+  daneben. Höchstens drei zugleich, und nur, wenn genug Arbeitsspeicher frei ist.
+- **Messungen allein.** `devhub run --allein -- <befehl>` wartet, bis nichts anderes läuft, und lässt nichts daneben zu.
+  Andere dürfen bis zu einer Stunde vor, danach bleibt der Platz für die Messung frei.
 - **Kein Verwalter.** Die Schlange funktioniert auch, wenn der Hub nicht läuft. Stirbt ein Lauf, ist sein Platz
   frei: Gezählt werden nur Prozesse, die es laut `ps` noch gibt (PID und Startzeit).
 - **Kein Zeitlimit.** Wer wartet, wartet. `HEAVY_SLOT_HELD=1` vor dem Befehl umgeht die Schlange. devhub setzt die
@@ -309,9 +312,24 @@ devhub remote          # Zustand und gekoppelte Geräte, abmelden mit `unpair <k
 | `POST /remote/queue/<kennung>/move` | `{before: "<kennung>"}` davor einordnen, ohne `before` ans Ende |
 | `POST /remote/devices/<id>/display` | `{display: "on"\|"off", force}` |
 | `POST /remote/devices/<id>/screenshot` | Was gerade zu sehen ist: `{jpeg}` in Base64, `{force}` übergeht eine Belegung |
+| `POST /remote/open` | `{port, path}` gegen `{url}`: ein Link zum Ansehen, gilt einmal und eine Minute |
 | `POST /remote/unpair` | Das eigene Gerät abmelden |
 
 Alles andere braucht `Authorization: Bearer <token>`. Dateien, Regeln, Logs und Einstellungen gibt es dort nicht.
+
+### Laufende Seiten am Handy ansehen
+
+Solange die Fernbedienung an und ein Gerät gekoppelt ist, bekommt das Frontend jedes laufenden Servers eine
+Adresse im Tailnet: `https://<rechner>.<tailnet>.ts.net:2NNNN/`, der gewohnte Port plus 20000. `devhub status <projekt>`
+nennt sie unter „am Handy“, das Plugin nennt sie den Sitzungen. Voraussetzung ist https im Tailnet (Tailscale-Verwaltung, DNS).
+
+- **Nur gekoppelte Geräte.** Dev-Server erlauben Anfragen vom eigenen Rechner oft mehr als fremden, etwa Dateien zu
+  schreiben. Ohne Zugang geht ein Aufruf deshalb zur Oberfläche (`X-Devhub-App` nennt ihre Adresse); sie holt mit
+  `POST /remote/open` einen einmaligen Link, der das Cookie setzt. `unpair` sperrt auch hier sofort.
+- **Der Server merkt davon nichts.** Er sieht seine eigene `.localhost`-Adresse, Hot Reload geht durch. Die Herkunft
+  fremder Seiten wird nicht übersetzt.
+- **Anmeldungen bleiben getrennt.** Alle Server liegen unter einem Rechnernamen, und Cookies gelten je Name, nicht je
+  Port. HttpOnly-Cookies tragen deshalb unterwegs den Port im Namen.
 
 ## Die Oberfläche
 

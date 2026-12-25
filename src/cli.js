@@ -76,10 +76,11 @@ const ALIASES = {
   daten: 'data',
   notiz: 'note',
   stunden: 'hours',
-  erzwingen: 'force'
+  erzwingen: 'force',
+  allein: 'alone'
 }
 
-const BOOLEAN_FLAGS = new Set(['all', 'follow', 'dryRun', 'global', 'noGlobal', 'hook', 'noMod', 'json', 'help', 'finder', 'on', 'off', 'keepFiles', 'cleanDeps', 'data', 'force'])
+const BOOLEAN_FLAGS = new Set(['all', 'follow', 'dryRun', 'global', 'noGlobal', 'hook', 'noMod', 'json', 'help', 'finder', 'on', 'off', 'keepFiles', 'cleanDeps', 'data', 'force', 'alone'])
 
 export function parseArgs(argv) {
   const positionals = []
@@ -234,6 +235,7 @@ async function cmdStatus(positionals, flags) {
             `  ${proc.name.padEnd(8)} ${String(proc.role).padEnd(9)} ${proc.url ?? '-'}` +
               (proc.listening === false && profile.state !== 'gestoppt' ? color.dim(' (nicht erreichbar)') : '')
           )
+          if (proc.phoneUrl) details.push(color.dim(`  ${''.padEnd(8)} ${'am Handy'.padEnd(9)} ${proc.phoneUrl}`))
           if (proc.networkUrl) {
             details.push(
               color.dim(
@@ -889,12 +891,12 @@ const waitText = ({ position, running, memory }) =>
     memory !== undefined
       ? `, wartet auf freien Arbeitsspeicher (${memory} % verfügbar)`
       : running.length
-        ? `, gerade läuft: ${running[0].label}`
+        ? `, gerade läuft: ${running.map((t) => t.label).join(', ')}`
         : ''
   }`
 
 async function cmdQueue([action, ...rest], flags) {
-  if (action === 'hold') return holdSlot(rest[0])
+  if (action === 'hold') return holdSlot(rest[0], Boolean(flags.alone))
   if (action === 'first') {
     if (!rest[0]) throw new Error('devhub queue first <kennung>')
     await moveToFront(rest[0])
@@ -929,7 +931,7 @@ async function cmdQueue([action, ...rest], flags) {
  * Für Werkzeuge, die sich selbst anmelden (Vitest, Gradle, Render-Skripte): meldet "ok" und
  * hält den Platz, bis stdin zugeht. Endet das Werkzeug, auch hart, schließt sich die Pipe.
  */
-async function holdSlot(label) {
+async function holdSlot(label, alone) {
   if (!label) throw new Error('devhub queue hold <wer>')
   const abort = new AbortController()
   let slot
@@ -943,6 +945,7 @@ async function holdSlot(label) {
   for (const signal of Object.keys(SIGNALS)) process.on(signal, finish)
   slot = await acquire({
     label,
+    alone,
     signal: abort.signal,
     onWait: (state) => console.log(`wait ${waitText(state)}`)
   }).catch((err) => {
@@ -994,7 +997,7 @@ async function cmdAlerts(target) {
 }
 
 async function cmdRun(_positionals, flags, command) {
-  if (!command?.length) throw new Error('devhub run [--name Text] -- <befehl>')
+  if (!command?.length) throw new Error('devhub run [--name Text] [--allein] -- <befehl>')
   const abort = new AbortController()
   let child
   let stopping = null
@@ -1014,6 +1017,7 @@ async function cmdRun(_positionals, flags, command) {
     try {
       slot = await acquire({
         label: typeof flags.name === 'string' ? flags.name : command.join(' ').slice(0, 80),
+        alone: Boolean(flags.alone),
         signal: abort.signal,
         onWait: (state) => {
           console.error(`devhub: ${waitText(state)}`)
@@ -1108,7 +1112,8 @@ const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   devhub device check [gerät]          Exit 1, wenn eine andere Sitzung es belegt hat
   devhub device add|remove <gerät>     als Testgerät eintragen; nur die dürfen dunkel bleiben
 
-  devhub run -- <befehl>               schweren Lauf anstellen (Testsuite, Bau, Rendern); startet, sobald er dran ist
+  devhub run -- <befehl>               schweren Lauf anstellen (Testsuite, Bau, Rendern); startet, sobald er dran ist,
+                                       --allein lässt nichts daneben laufen (Messungen)
   devhub queue [--json]                was läuft, wer wartet
   devhub queue first <kennung>         einen Wartenden vorziehen
   devhub queue free <kennung>          Platz eines hängenden Laufs freigeben (beendet ihn nicht)
