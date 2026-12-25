@@ -17,6 +17,8 @@ const zustand = {
   listenSignatur: '',
   fussSignatur: '',
   schlangenHtml: '',
+  rechnerHtml: '',
+  rechnerOffen: false,
   logSignatur: '',
   pollTimer: null,
   ladenLaufend: false,
@@ -924,7 +926,7 @@ const dauer = (iso) => {
 const speicher = (n) => {
   if (!n) return ''
   const mb = n / (1024 * 1024)
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1).replace('.', ',')} GB` : `${Math.round(mb)} MB`
 }
 
 /** Dateigrößen für Logs/Artefakte - auch unter 1 MB lesbar. */
@@ -936,7 +938,7 @@ function dateiGroesse(bytes) {
     return `${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`
   }
   const mb = n / (1024 * 1024)
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1).replace('.', ',')} GB` : `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`
 }
 
 function speicherSummeVon(profil) {
@@ -1283,6 +1285,72 @@ function kandidatenAufklappHtml(kandidaten, ohneStart = []) {
   </details>`
 }
 
+const giga = (n) => `${Math.round(n / 1e9)} GB`
+
+/** Verlauf der letzten Stunde, 0 bis 100 %. Der Text daneben nennt den aktuellen Wert. */
+function kurveHtml(verlauf, spalte) {
+  if (verlauf.length < 3) return ''
+  const [von, bis] = [verlauf[0][0], verlauf.at(-1)[0]]
+  const punkte = verlauf.map((p) => `${(((p[0] - von) / (bis - von)) * 100).toFixed(1)},${(30 - p[spalte] * 0.28).toFixed(1)}`).join(' ')
+  const min = Math.max(1, Math.round((bis - von) / 60_000))
+  return `<svg class="kurve" viewBox="0 0 100 32" preserveAspectRatio="none" role="img" aria-label="Verlauf der letzten ${min} Minuten"><title>Letzte ${min} Minuten</title><polyline points="${punkte}"/></svg>`
+}
+
+function rendereRechner(daten) {
+  const el = $('#rechner')
+  if (!el) return
+  const { cpu, memory, disks, load, busy, problems, consumers, history, stale } = daten
+  const stufe = (typ, name = '') => problems.find((p) => p.kind === typ && p.text.startsWith(name))?.level ?? ''
+  const wert = (titel, zahl, zusatz, bild, klasse = '') => `<div class="wert ${klasse}">
+    <span class="wert-titel">${h(titel)}</span>
+    <span class="wert-zahl">${h(zahl)}</span>
+    <span class="wert-zusatz">${h(zusatz)}</span>${bild}
+  </div>`
+  const balken = (anteil) => `<span class="balken" aria-hidden="true"><i style="width:${Math.round(anteil * 100)}%"></i></span>`
+  const zeile = (c) => `<li>
+    <span class="wer"><b>${h(c.name)}</b>${[c.session, c.detail].filter(Boolean).map((t) => `<span>${h(t)}</span>`).join('')}</span>
+    <span class="wert-cpu">${c.cpu} %</span><span class="wert-ram">${h(speicher(c.memory))}</span>
+  </li>`
+  const alt = (s) => `<div class="vergessen">
+    <span><b>${h(s.session ?? s.title)}</b> läuft seit ${dauer(s.since).replace(' d', ' Tagen')}${s.memory ? ` und hält ${speicher(s.memory)}` : ''}</span>
+    <button type="button" class="knopf leise" data-aktion="stopp" data-projekt="${h(s.name)}" data-profil="${h(s.profile)}">Stoppen</button>
+  </div>`
+  const html = `<div class="rechner-kopf">
+    <span class="punkt${busy ? ' warnt' : ' laeuft'}"></span><strong>${h(load)}</strong>
+    ${problems.map((p) => `<span class="rechner-problem ${p.level}">${h(p.text)}</span>`).join('')}
+  </div>
+  <div class="werte">
+    ${wert('Prozessor', `${cpu.percent} %`, `${cpu.cores} Kerne`, kurveHtml(history, 1))}
+    ${wert('Arbeitsspeicher', `${memory.available} % frei`, memory.swap > 1e9 ? `${speicher(memory.swap)} ausgelagert` : `von ${speicher(memory.total)}`, kurveHtml(history, 2), stufe('memory'))}
+    ${disks.map((d) => wert(d.name, `${giga(d.free)} frei`, `von ${giga(d.total)}`, balken(1 - d.free / d.total), stufe('disk', d.name))).join('')}
+  </div>
+  <details class="verbraucher"${zustand.rechnerOffen ? ' open' : ''}>
+    <summary>Wer beschäftigt ihn? <span>${h(consumers.slice(0, 2).map((c) => c.name).join(', '))}</span></summary>
+    <ul>${consumers.map(zeile).join('')}</ul>
+  </details>
+  ${stale.map(alt).join('')}`
+  if (html === zustand.rechnerHtml) return
+  // Neuzeichnen nähme dem Knopf unter der Tastatur den Fokus.
+  const fokus = el.contains(document.activeElement) ? document.activeElement : null
+  if (fokus && !fokus.matches('summary')) return
+  zustand.rechnerHtml = html
+  el.innerHTML = html
+  el.hidden = false
+  const klappe = el.querySelector('details')
+  klappe.addEventListener('toggle', () => (zustand.rechnerOffen = klappe.open))
+  if (fokus) klappe.querySelector('summary').focus()
+}
+
+async function ladeRechner() {
+  try {
+    rendereRechner(await api('/api/system'))
+  } catch {
+    // Dass der Hub fehlt, meldet schon die Übersicht. Alte Zahlen wären schlimmer als keine.
+    $('#rechner').hidden = true
+    zustand.rechnerHtml = ''
+  }
+}
+
 /** Schwere Läufe (`devhub run`). Nur sichtbar, solange etwas läuft oder wartet. */
 function rendereWarteschlange() {
   const el = $('#warteschlange')
@@ -1298,7 +1366,7 @@ function rendereWarteschlange() {
     }</span>
     <span class="name"><span class="name-text"><span title="${h(t.label)}">${h(t.label)}</span></span></span>
     <span class="adr aus" title="${h(t.cwd)}">${h(t.cwd.split('/').slice(-2).join('/'))}</span>
-    <span class="meta">${t.startedAt ? `läuft ${dauer(t.startedAt)}` : `wartet ${dauer(t.queuedAt)}`}</span>
+    <span class="meta">${t.startedAt ? `läuft ${dauer(t.startedAt)}` : `${t.waitsFor === 'memory' ? 'wartet auf Speicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
     <span class="aktionen">${
       t.startedAt ? aktionenMenu([menuKnopf('Platz freigeben', { aktion: 'platz-frei', projekt: t.id })]) : ''
     }</span>
@@ -2383,6 +2451,7 @@ async function laden({ ohneRoute = false, ruhig = false, erzwingen = false } = {
   }
   zustand.ladenLaufend = true
   try {
+    if (zustand.ansicht === 'uebersicht') ladeRechner()
     const daten = await api('/api/overview?memory=1')
     zustand.daten = daten
     rendereWarteschlange()

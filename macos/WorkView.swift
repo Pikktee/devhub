@@ -21,7 +21,7 @@ struct QueueSection: View {
                 }
             }
             ForEach(Array(work.waiting.enumerated()), id: \.element.id) { index, run in
-                WorkRow(id: run.id, title: run.title, detail: "Wartet, Platz \(index + 1) · \(run.place)", color: .secondary.opacity(0.35), help: run.cwd, work: work) {
+                WorkRow(id: run.id, title: run.title, detail: "\(run.waitsFor == "memory" ? "Wartet auf freien Arbeitsspeicher" : "Wartet, Platz \(index + 1)") · \(run.place)", color: .secondary.opacity(0.35), help: run.cwd, work: work) {
                     if index > 0 {
                         IconButton("arrow.up", "\(run.title) vorziehen") { await work.perform(.first, on: run) }
                     }

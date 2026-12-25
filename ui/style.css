@@ -507,6 +507,42 @@ body::before {
   animation: einblenden 280ms var(--ease) both;
   /* kein overflow:hidden - sonst werden absolute ⋯-Menüs am Rand abgeschnitten */
 }
+.rechner {
+  margin-bottom: 16px;
+  border: 1px solid color-mix(in srgb, var(--rand) 90%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--flaeche) 42%, transparent);
+}
+.rechner[hidden] { display: none; }
+.rechner-kopf { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 12px 16px 0; }
+.rechner-kopf .punkt.warnt { background: var(--gelb); }
+.rechner-problem { color: var(--gelb); font-size: 13px; }
+.rechner-problem.bad { color: var(--rot); }
+.werte { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 28px; padding: 12px 16px 14px; }
+.wert { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto 34px; align-items: baseline; gap: 0 8px; min-width: 0; }
+.wert-titel { grid-column: 1 / -1; color: var(--text-still); font-size: 12px; }
+.wert-zahl { font-size: 17px; font-weight: 600; white-space: nowrap; }
+.wert-zusatz { color: var(--text-still); font-size: 12px; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wert.warn .wert-zahl { color: var(--gelb); }
+.wert.bad .wert-zahl { color: var(--rot); }
+.kurve { grid-column: 1 / -1; align-self: end; width: 100%; height: 28px; border-bottom: 1px solid var(--rand); }
+.kurve polyline { fill: none; stroke: var(--akzent-hell); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.balken { grid-column: 1 / -1; align-self: end; height: 4px; border-radius: 2px; background: var(--rand); overflow: hidden; }
+.balken i { display: block; height: 100%; background: var(--akzent-hell); }
+.wert.warn .balken i { background: var(--gelb); }
+.wert.bad .balken i { background: var(--rot); }
+.verbraucher { border-top: 1px solid color-mix(in srgb, var(--rand) 70%, transparent); }
+.verbraucher summary { padding: 9px 16px; cursor: pointer; font-size: 13px; color: var(--text-leise); }
+.verbraucher summary span { color: var(--text-still); }
+.verbraucher[open] summary span { display: none; }
+.verbraucher ul { list-style: none; margin: 0; padding: 0 16px 10px; }
+.verbraucher li { display: grid; grid-template-columns: minmax(0, 1fr) 4rem 5rem; gap: 12px; padding: 5px 0; font-size: 13px; }
+.verbraucher .wer { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verbraucher .wer b { font-weight: 550; }
+.verbraucher .wer span { margin-left: 8px; color: var(--text-still); }
+.wert-cpu, .wert-ram { text-align: right; color: var(--text-leise); }
+.vergessen { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-top: 1px solid color-mix(in srgb, var(--rand) 70%, transparent); font-size: 13px; color: var(--text-leise); }
+.vergessen b { font-weight: 550; color: var(--text); }
 .warteschlange { margin-bottom: 16px; }
 .warteschlange[hidden] { display: none; }
 .liste > :first-child {

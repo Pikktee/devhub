@@ -17,6 +17,7 @@ struct PanelView: View {
                     } else if store.phase == .noHub {
                         NoHub(work: work)
                     } else {
+                        if let machine = work.machine { MachineSection(machine: machine) }
                         QueueSection(work: work)
                         SectionTitle("Testgeräte")
                         DeviceList(store: store)

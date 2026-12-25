@@ -7,6 +7,8 @@ import test from 'node:test'
 
 process.env.DEVHUB_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'devhub-config-'))
 process.env.DEVHUB_STATE_DIR = mkdtempSync(join(tmpdir(), 'devhub-state-'))
+// Ob dieser Rechner gerade Speicher übrig hat, soll kein Testergebnis ändern.
+process.env.DEVHUB_MIN_MEMORY = '0'
 // Laufen die Tests selbst unter `devhub run`, stellte sich hier sonst nichts an.
 delete process.env.HEAVY_SLOT_HELD
 

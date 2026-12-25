@@ -28,6 +28,7 @@ import { listDevices, setDisplay } from '../devices/index.js'
 import { claim, release } from '../devices/claims.js'
 import { freeSlot, moveToFront, snapshot } from '../queue.js'
 import { placeOf, titleOfFolder } from '../sessions.js'
+import { createMonitor, staleServers } from '../system.js'
 import { createCode, remoteStatus, setRemote, unpair } from '../remote.js'
 import { bonjourHost, lanAddress, networkHostFor } from '../net.js'
 
@@ -38,6 +39,13 @@ function pendingWorktreesOf(registry, project) {
   return listWorktrees(project.path)
     .filter((w) => !w.missing && !started.has(w.path))
     .map((w) => ({ path: w.path, branch: w.branch, label: registryStore.worktreeLabel(w) }))
+}
+
+export const monitor = createMonitor()
+
+export async function systemState() {
+  const [now, { projects }] = await Promise.all([monitor.read(), sharedOverview({ withMemory: true })])
+  return { ...now, stale: staleServers(projects) }
 }
 
 /** Die Schlange, dazu wo und in welcher Sitzung jeder Lauf entstand. */
@@ -221,6 +229,11 @@ export const routes = [
       await release(await deviceById(id), deviceCaller(body))
       return { claim: null }
     }
+  },
+  {
+    method: 'GET',
+    pattern: /^\/api\/system$/,
+    handler: async () => systemState()
   },
   {
     method: 'GET',

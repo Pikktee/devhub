@@ -88,6 +88,8 @@ in dem du gerade stehst. Ohne Argument gilt ebenfalls das aktuelle Verzeichnis.
 | `devhub device <aktion>` | Gerät belegen, freigeben, Schirm aus und an, siehe [Testgeräte](#testgeräte) |
 | `devhub run -- <befehl>` | Schweren Lauf anstellen, siehe [Schwere Läufe](#schwere-läufe) |
 | `devhub queue` | Was läuft, wer wartet. `first <kennung>` zieht vor, `free <kennung>` gibt den Platz eines hängenden Laufs frei |
+| `devhub system` | Prozessor, Arbeitsspeicher, freier Plattenplatz und wer den Rechner gerade beschäftigt |
+| `devhub system alerts <programm>` | Warnt über ein eigenes Programm, siehe [Zustand des Rechners](#zustand-des-rechners) |
 | `devhub remote` | Bedienung von einem anderen Rechner, siehe [Fernbedienung](#fernbedienung) |
 | `devhub service install` | launchd-Dienst (neu) laden, `uninstall` entfernt ihn |
 
@@ -267,6 +269,23 @@ devhub queue free 3fa91c               # ein Lauf hängt: Platz freigeben, ohne 
 Werkzeuge können sich selbst anmelden: `devhub queue hold <wer>` meldet `wait …`, dann `ok` und hält den
 Platz, bis seine Standardeingabe zugeht.
 
+## Zustand des Rechners
+
+`devhub system`, die Übersicht und die Menüleisten-App zeigen, wie es dem Rechner geht: Prozessor (Schnitt der
+letzten Minute), verfügbarer Arbeitsspeicher und freier Platz auf den Platten, auf denen Projekte liegen. Darunter
+steht, wer ihn beschäftigt. Prozesse werden dem zugeordnet, der sie gestartet hat: einem schweren Lauf, einem Server,
+einer Claude-Sitzung oder einer App. Statt `ffmpeg` steht da also der Name der Sitzung.
+
+Gemessen wird alle 15 Sekunden ohne Adminrechte. Der Verlauf der letzten Stunde liegt nur im Speicher des Hubs.
+
+**Schwere Läufe** starten erst, wenn mindestens 15 % Arbeitsspeicher verfügbar sind, spätestens aber nach zehn Minuten.
+`DEVHUB_MIN_MEMORY` ändert die Grenze, `0` schaltet das Warten ab.
+
+**Warnungen** gehen an ein Programm deiner Wahl: `devhub system alerts ~/bin/melden`. Es bekommt je Meldung ein JSON-Objekt
+auf stdin (`key`, `level`, `title`, `text`, `values`, `at`) und beendet sich mit 0, wenn es geklappt hat. Gemeldet wird,
+wenn eine Platte unter 20 GB und unter 8 GB fällt (je Stufe einmal) und wenn der Arbeitsspeicher fünf Minuten lang knapp
+bleibt (höchstens alle sechs Stunden). `devhub system alerts test` schickt eine Probe, `off` schaltet sie ab.
+
 ## Fernbedienung
 
 Der Hub selbst ist nur auf diesem Mac erreichbar. Für eine Oberfläche auf einem anderen Rechner, etwa einem
@@ -283,6 +302,7 @@ devhub remote          # Zustand und gekoppelte Geräte, abmelden mit `unpair <k
 | `GET /remote/ping` | Antwortet, sonst nichts (ohne Schlüssel) |
 | `POST /remote/pair` | `{code, name}` gegen `{token}` tauschen (ohne Schlüssel) |
 | `GET /remote/state` | Server und Warteschlange |
+| `GET /remote/system` | Zustand des Rechners, Verbraucher, Verlauf der letzten Stunde |
 | `GET /remote/devices` | Geräte. iPhone und iPad fehlen, solange `asking` wahr ist |
 | `POST /remote/servers/<name>/up`, `down`, `restart` | `{profile}` |
 | `POST /remote/queue/<kennung>/first`, `free` | Vorziehen, Platz freigeben |

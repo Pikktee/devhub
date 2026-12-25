@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { stateDir } from './paths.js'
 import { withLock } from './registry.js'
 import { readJson, writeJson } from './util/json.js'
+import { measureMemory } from './util/memory.js'
 
 /**
  * Warteschlange für schwere Läufe (volle Testsuiten, Bauten, Rendern).
@@ -17,6 +18,13 @@ import { readJson, writeJson } from './util/json.js'
  */
 export const queueDir = join(stateDir, 'queue')
 const lockFile = join(stateDir, 'queue.lock')
+
+/**
+ * Ist beim Start kaum Speicher frei, lagert der Rechner aus, und alles wird langsamer als mit Warten.
+ * Nach zehn Minuten geht es trotzdem los: Vielleicht gibt den Speicher niemand mehr her.
+ */
+const MIN_MEMORY = Number(process.env.DEVHUB_MIN_MEMORY ?? 15)
+const MEMORY_PATIENCE_MS = Number(process.env.DEVHUB_MEMORY_PATIENCE_MS ?? 10 * 60_000)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const ticketFile = (id) => join(queueDir, `${id}.json`)
@@ -136,6 +144,7 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
   })
 
   let last = ''
+  let turnSince = null
   for (;;) {
     if (signal?.aborted) {
       release()
@@ -152,15 +161,23 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
         return null
       }
       if (!running.length && waiting[0] === own) {
-        Object.assign(ticket, own, { startedAt: new Date().toISOString() })
+        turnSince ??= Date.now()
+        const { available } = MIN_MEMORY ? await measureMemory() : {}
+        if (available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS) {
+          if (own.waitsFor !== 'memory') writeJson(ticketFile(ticket.id), { ...own, waitsFor: 'memory' })
+          return { position: 1, running, memory: available }
+        }
+        Object.assign(ticket, own, { startedAt: new Date().toISOString(), waitsFor: undefined })
         writeJson(ticketFile(ticket.id), ticket)
         return { started: true }
       }
+      // Vorgelassen worden, während er auf Speicher wartete: Jetzt wartet er wieder auf die Reihe.
+      if (own.waitsFor) writeJson(ticketFile(ticket.id), { ...own, waitsFor: undefined })
       return { position: waiting.indexOf(own) + 1, running }
     })
     if (state?.started) break
     if (state) {
-      const key = `${state.position}:${state.running.map((t) => t.id)}`
+      const key = `${state.position}:${state.running.map((t) => t.id)}:${state.memory !== undefined}`
       if (key !== last) onWait?.(state)
       last = key
     }

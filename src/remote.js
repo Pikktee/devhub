@@ -121,6 +121,12 @@ export const publicText = (text) =>
     .replace(/ Letzte Zeilen:$/, '')
     .replace(/\(?(~|\/(Users|Volumes|private|var|opt|tmp))\/.*$/, '…')
 
+/** Namen von Läufen enthalten den Befehl und damit oft Pfade, alles andere sind Zahlen und Programmnamen. */
+export const remoteSystem = ({ consumers, ...rest }) => ({
+  ...rest,
+  consumers: consumers.map((c) => ({ ...c, name: withoutHome(c.name) }))
+})
+
 /** Nur, was die Fernbedienung anzeigt: keine Pfade, keine Befehle, keine Logs. */
 export function remoteView({ projects, queue }) {
   const run = (t) => ({
@@ -131,7 +137,8 @@ export function remoteView({ projects, queue }) {
     worktree: t.worktree ?? null,
     folder: t.cwd.split('/').slice(-2).join('/'),
     queuedAt: t.queuedAt,
-    startedAt: t.startedAt
+    startedAt: t.startedAt,
+    waitsFor: t.waitsFor ?? null
   })
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
@@ -292,7 +299,7 @@ async function bodyOf(req) {
 }
 
 /** `hub` liefert Übersicht und Verwerfen des Zwischenstands; hereingereicht, weil api.js sonst im Kreis importiert. */
-export function createRemote({ overview, forgetOverview }) {
+export function createRemote({ overview, forgetOverview, system }) {
   async function answer(req) {
     const path = new URL(req.url, 'http://remote').pathname
     if (req.method === 'GET' && path === '/remote/ping') return { ok: true }
@@ -303,6 +310,7 @@ export function createRemote({ overview, forgetOverview }) {
     const device = deviceOf(req)
     if (!device) throw fail(401, 'Dieses Gerät ist nicht gekoppelt.')
     if (req.method === 'GET' && path === '/remote/state') return remoteView(await overview())
+    if (req.method === 'GET' && path === '/remote/system') return remoteSystem(await system())
     if (req.method === 'POST' && path === '/remote/unpair') return void (await unpair(device.id))
     for (const [method, pattern, run] of actions) {
       const match = req.method === method && path.match(pattern)

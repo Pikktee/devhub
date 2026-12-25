@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { accessSync, constants as access, existsSync } from 'node:fs'
 import { constants } from 'node:os'
 import { basename, dirname, resolve } from 'node:path'
 import * as registryStore from './registry.js'
@@ -26,7 +26,7 @@ import { cleanProjectArtifacts } from './clean.js'
 import { installService, serviceStatus, uninstallService } from './service.js'
 import { startHub } from './server/index.js'
 import { runSetup } from './setup.js'
-import { color, dateTime, duration, table } from './util/fmt.js'
+import { bytes, color, dateTime, duration, table } from './util/fmt.js'
 import { portFor, worktreePortFor } from './ports.js'
 import { networkHostFor } from './net.js'
 import { listDevices, markAsTest, setDisplay } from './devices/index.js'
@@ -34,6 +34,8 @@ import { assertFree, claim, ownerOf, release } from './devices/claims.js'
 import { selectDevice } from './devices/parse.js'
 import { createCode, loadRemote, setRemote, tailnetAddress, unpair } from './remote.js'
 import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
+import { deliver } from './alerts.js'
+import { createMonitor, gigabytes } from './system.js'
 
 const ALIASES = {
   profil: 'profile',
@@ -882,8 +884,14 @@ async function stopTree(pid, signal) {
     await new Promise((r) => setTimeout(r, 100))
   }
 }
-const waitText = ({ position, running }) =>
-  `Platz ${position} in der Schlange${running.length ? `, gerade läuft: ${running[0].label}` : ''}`
+const waitText = ({ position, running, memory }) =>
+  `Platz ${position} in der Schlange${
+    memory !== undefined
+      ? `, wartet auf freien Arbeitsspeicher (${memory} % verfügbar)`
+      : running.length
+        ? `, gerade läuft: ${running[0].label}`
+        : ''
+  }`
 
 async function cmdQueue([action, ...rest], flags) {
   if (action === 'hold') return holdSlot(rest[0])
@@ -912,7 +920,7 @@ async function cmdQueue([action, ...rest], flags) {
   console.log(
     table([
       ...running.map((t) => row(t, color.green('●'), 'läuft', t.startedAt)),
-      ...waiting.map((t, i) => row(t, color.dim(String(i + 1)), 'wartet', t.queuedAt))
+      ...waiting.map((t, i) => row(t, color.dim(String(i + 1)), t.waitsFor === 'memory' ? 'wartet auf Speicher' : 'wartet', t.queuedAt))
     ])
   )
 }
@@ -944,6 +952,43 @@ async function holdSlot(label) {
   })
   if (abort.signal.aborted) return finish()
   console.log('ok')
+}
+
+async function cmdSystem([action, target], flags) {
+  if (action === 'alerts') return cmdAlerts(target)
+  if (action) throw new Error('devhub system [--json] | devhub system alerts <programm>|off|test')
+  const { cpu, memory, disks, load, problems, consumers } = await createMonitor().read()
+  if (flags.json) return console.log(JSON.stringify({ cpu, memory, disks, load, problems, consumers }, null, 2))
+  console.log(`${color.bold(load)}  Prozessor ${cpu.percent} %, Arbeitsspeicher ${memory.available} % verfügbar`)
+  for (const { level, text } of problems) console.log((level === 'bad' ? color.red : color.yellow)(text))
+  console.log(table(disks.map((d) => [d.name, `${gigabytes(d.free)} frei`, color.dim(`von ${gigabytes(d.total)}`)])))
+  console.log(`\n${table(consumers.map((c) => [c.name, `${c.cpu} %`, bytes(c.memory), color.dim([c.session, c.detail].filter(Boolean).join(' · '))]))}`)
+}
+
+async function cmdAlerts(target) {
+  const current = registryStore.load().settings.alertCommand
+  if (!target) return console.log(current ? `Warnungen gehen an ${current}` : 'Warnungen sind aus.')
+  if (target === 'test') {
+    if (!current) throw new Error('Erst ein Programm einstellen: devhub system alerts <programm>')
+    const { ok, problem } = await deliver(current, {
+      key: `test:${Date.now()}`,
+      at: new Date().toISOString(),
+      level: 'test',
+      title: 'Probe von devhub',
+      text: 'So kommen Warnungen von devhub an.',
+      values: {}
+    })
+    if (!ok) throw new Error(`Das Programm meldet: ${problem}`)
+    return console.log('Probemeldung geschickt')
+  }
+  const program = target === 'off' ? undefined : resolve(target)
+  if (program) accessSync(program, access.X_OK)
+  await registryStore.withLock(() => {
+    const registry = registryStore.load()
+    registry.settings.alertCommand = program
+    registryStore.save(registry)
+  })
+  console.log(program ? `Warnungen gehen an ${program}` : 'Warnungen sind aus.')
 }
 
 async function cmdRun(_positionals, flags, command) {
@@ -1067,6 +1112,10 @@ const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   devhub queue free <kennung>          Platz eines hängenden Laufs freigeben (beendet ihn nicht)
   devhub queue hold <wer>              für Werkzeuge: meldet "ok", hält den Platz, bis stdin zugeht
 
+  devhub system [--json]               wie es dem Rechner geht und wer ihn beschäftigt
+  devhub system alerts <programm>|off  Warnungen (Platte voll, Speicher knapp) an ein Programm geben, JSON auf stdin
+  devhub system alerts test            Probemeldung schicken
+
   devhub remote                        Fernbedienung: Zustand und gekoppelte Geräte
   devhub remote on|off                 Eingang im Tailnet öffnen oder schließen
   devhub remote pair                   Code, um ein Gerät zu koppeln; unpair <kennung> meldet es ab
@@ -1103,6 +1152,7 @@ const COMMANDS = {
   device: cmdDevice,
   run: cmdRun,
   queue: cmdQueue,
+  system: cmdSystem,
   remote: cmdRemote
 }
 

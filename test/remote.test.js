@@ -6,6 +6,8 @@ import test from 'node:test'
 
 process.env.DEVHUB_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'devhub-config-'))
 process.env.DEVHUB_STATE_DIR = mkdtempSync(join(tmpdir(), 'devhub-state-'))
+// Ob dieser Rechner gerade Speicher übrig hat, soll kein Testergebnis ändern.
+process.env.DEVHUB_MIN_MEMORY = '0'
 process.env.ADB = '/usr/bin/false'
 
 const remote = await import('../src/remote.js')
@@ -143,4 +145,23 @@ test('öffnet nur auf der Tailscale-Adresse und nur, wenn eingeschaltet', async 
   await remote.setRemote(false)
   await soon(false)
   stop()
+})
+
+test('zeigt den Zustand des Rechners nur gekoppelten Geräten und ohne den Benutzerordner', async (t) => {
+  const { homedir } = await import('node:os')
+  const system = async () => ({ load: 'Ruhig', consumers: [{ kind: 'run', name: `render ${homedir()}/film`, cpu: 5, memory: 1 }], stale: [] })
+  const server = remote.createRemote({ overview: async () => ({}), forgetOverview() {}, system })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => server.close(r)))
+  const base = `http://127.0.0.1:${server.address().port}/remote`
+  assert.equal((await fetch(`${base}/system`)).status, 401)
+  const pair = await fetch(`${base}/pair`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: await remote.createCode(), name: 'Handy' })
+  })
+  const { token } = await pair.json()
+  const answer = await (await fetch(`${base}/system`, { headers: { authorization: `Bearer ${token}` } })).json()
+  assert.equal(answer.load, 'Ruhig')
+  assert.equal(answer.consumers[0].name, 'render ~/film')
 })

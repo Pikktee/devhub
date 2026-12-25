@@ -52,6 +52,7 @@ struct Run: Decodable, Identifiable, Equatable {
     let project: String?
     let worktree: String?
     let sessionTitle: String?
+    let waitsFor: String?
 
     var since: Date? { startedAt.flatMap(Date.init(hubTime:)) }
 
@@ -196,6 +197,10 @@ struct HubClient {
 
     func overviewData() async throws -> Overview {
         try JSONDecoder().decode(Overview.self, from: try await send("api/overview"))
+    }
+
+    func machine() async throws -> Machine {
+        try JSONDecoder().decode(Machine.self, from: try await send("api/system"))
     }
 
     func queue() async throws -> Overview.Queue {
@@ -399,6 +404,7 @@ final class WorkStore {
     private(set) var problem: String?
     private(set) var restartingHub = false
     private(set) var servers: [Server] = []
+    private(set) var machine: Machine?
     private(set) var running: [Run] = []
     private(set) var waiting: [Run] = []
     private(set) var busy: Set<String> = []
@@ -430,7 +436,11 @@ final class WorkStore {
 
     func watch() async {
         while !Task.isCancelled {
+            async let fresh = try? client.machine()
             await refresh()
+            let answer = await fresh
+            // Fenster zu ist kein Befund, ein fehlender Hub schon.
+            if !Task.isCancelled { machine = answer }
             try? await Task.sleep(for: .seconds(5))
         }
     }
