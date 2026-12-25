@@ -94,12 +94,14 @@ async function appleDevices(test) {
   }
   return Promise.all(
     list.map(async (entry) => {
-      // Nur „unavailable" heißt weg. Auf „disconnected" steht auch ein erreichbares, das muss man fragen.
-      // Nach einer Pause braucht die erste Antwort bis zu 18 s; mit 8 s galten beide Geräte als weg.
-      const gone = entry.connectionProperties?.tunnelState === 'unavailable'
-      const answer = gone
-        ? null
-        : await devicectl(['device', 'info', 'lockState', '--device', entry.identifier, '--timeout', '25'], 30000)
+      // Gefragt wird immer das Gerät: Der Tunnel steht auch bei einem erreichbaren auf „disconnected",
+      // und nach einer Pause braucht die erste Antwort bis zu 18 s. Mit 8 s galten beide als weg.
+      // „unavailable" ist meist wirklich weg, stimmt nach einer Pause aber auch nicht sicher.
+      const seconds = entry.connectionProperties?.tunnelState === 'unavailable' ? 8 : 25
+      const answer = await devicectl(
+        ['device', 'info', 'lockState', '--device', entry.identifier, '--timeout', String(seconds)],
+        (seconds + 5) * 1000
+      )
       const locked = parseLockState(answer ?? '')
       return {
         id: entry.identifier,

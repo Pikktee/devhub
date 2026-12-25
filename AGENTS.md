@@ -22,6 +22,8 @@ Dev-Server.
   ins LAN frei, nicht die Oberfläche - das bitte nicht „vereinfachen“.
 - **Kein Test und kein Probelauf fasst ein echtes Telefon an.** `test/devices.test.js` spielt ein
   `adb` vor. adb und scrcpy sind Programme, die devhub benutzt, wenn sie da sind, keine Abhängigkeiten.
+- **`macos/` zeigt nur an.** Regeln stehen im Hub, die App spricht `/api/devices`. Keine Swift-Pakete;
+  nach einer Änderung `macos/build.sh`.
 - **Kommentare erklären, warum**, nicht was. Wenn eine Zeile nur wiederholt, was
   danebensteht, gehört sie weg.
 

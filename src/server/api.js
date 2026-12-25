@@ -154,7 +154,8 @@ export const routes = [
   {
     method: 'GET',
     pattern: /^\/api\/devices$/,
-    handler: async () => ({ devices: await listDevices() })
+    // `apple=0` antwortet sofort; iPhone und iPad brauchen nach einer Pause viele Sekunden.
+    handler: async (_req, _params, query) => ({ devices: await listDevices({ apple: query.get('apple') !== '0' }) })
   },
   {
     method: 'POST',

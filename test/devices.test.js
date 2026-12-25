@@ -133,5 +133,7 @@ test('die Schnittstelle meldet eine fremde Belegung als 409 und ein fremdes GerÃ
   assert.equal((await post('TEST1/claim', { owner: '/a', note: 'x' })).status, 200)
   assert.equal((await post('TEST1/display', { display: 'on' })).status, 409)
   assert.equal((await post('TEST1/release', { owner: '/a' })).status, 200)
+  const android = await (await fetch(`http://127.0.0.1:${server.address().port}/api/devices?apple=0`)).json()
+  assert.deepEqual(android.devices.map((d) => d.platform), ['android', 'android'])
   assert.equal((await post('GIBTSNICHT/release', {})).status, 404)
 })

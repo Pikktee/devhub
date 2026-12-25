@@ -234,6 +234,11 @@ Dafür braucht es [scrcpy](https://github.com/Genymobile/scrcpy) im `PATH` oder 
 Kabel geht der Schirm von selbst wieder aus, nach zwei Minuten ohne Verbindung nicht mehr. Nur eingetragene
 Geräte dürfen dunkel bleiben, denn ein entsperrtes Telefon mit schwarzem Schirm sieht aus wie ein gesperrtes.
 
+**In der Menüleiste.** `macos/build.sh` baut eine kleine App nach `~/Applications` und startet sie (braucht
+Xcode). Sie zeigt die Geräte mit Zustand und Belegung und schaltet den Schirm der Testgeräte. Hat eine
+Sitzung das Gerät belegt, fragt sie vorher nach. Abgefragt wird nur, solange das Fenster offen ist, damit
+keine Messung am Telefon gestört wird. „Beim Anmelden starten" steht hinter dem Zahnrad.
+
 ## Die Oberfläche
 
 [http://devhub.localhost:4000](http://devhub.localhost:4000) zeigt alle Projekte
