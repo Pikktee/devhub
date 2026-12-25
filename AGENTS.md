@@ -20,6 +20,8 @@ Dev-Server.
 - **Der Hub bleibt auf `127.0.0.1`.** Er zeigt Regeln, Skills und
   Sitzungsspeicher. Die Einstellung `networkAccess` gibt nur die **Dev-Server**
   ins LAN frei, nicht die Oberfläche - das bitte nicht „vereinfachen“.
+- **Kein Test und kein Probelauf fasst ein echtes Telefon an.** `test/devices.test.js` spielt ein
+  `adb` vor. adb und scrcpy sind Programme, die devhub benutzt, wenn sie da sind, keine Abhängigkeiten.
 - **Kommentare erklären, warum**, nicht was. Wenn eine Zeile nur wiederholt, was
   danebensteht, gehört sie weg.
 

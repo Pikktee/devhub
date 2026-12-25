@@ -84,6 +84,8 @@ in dem du gerade stehst. Ohne Argument gilt ebenfalls das aktuelle Verzeichnis.
 | `devhub sync` | Lokale Agent-Dateien in die Projekte schreiben, `--global` die Regeln |
 | `devhub agents [projekt]` | Welche Regeln, Skills und Memories ein Agent dort sieht |
 | `devhub link [projekt]` | `AGENTS.md` und `CLAUDE.md` per Symlink verbinden |
+| `devhub devices` | Testgeräte: bereit, dunkel, gesperrt oder nicht erreichbar, und wer sie belegt |
+| `devhub device <aktion>` | Gerät belegen, freigeben, Schirm aus und an, siehe [Testgeräte](#testgeräte) |
 | `devhub service install` | launchd-Dienst (neu) laden, `uninstall` entfernt ihn |
 
 `dev` ist dasselbe wie `devhub`. `devhub help` zeigt alles auf einen Blick.
@@ -203,6 +205,34 @@ statt dort etwas zu überschreiben.
 `worktree.env` überschreibt Werte aus der geteilten `.env`. `{frontendUrl}` ist
 die Adresse des Worktree-Frontends, weitere Platzhalter stehen unter
 [Projekte einrichten](#projekte-einrichten).
+
+## Testgeräte
+
+Telefone sind wie Ports: Es gibt sie nur einmal, und zwei Sitzungen stören sich. devhub zeigt, was an adb
+und über Xcode erreichbar ist, und merkt sich, wer ein Gerät gerade benutzt.
+
+```bash
+devhub devices                              # Zustand, Belegung und der nötige Handgriff
+devhub device claim pixel --notiz "Messung" # für diesen Ordner belegen, 2 Stunden (--stunden 4)
+devhub device release pixel                 # freigeben
+devhub device check pixel                   # Exit 1, wenn eine andere Sitzung es belegt hat
+```
+
+`dunkel` löst ein Befehl, `gesperrt` nur ein Mensch am Gerät, `nicht erreichbar` nur Kabel oder WLAN.
+Entsperren kann devhub nicht. Nach einer Pause brauchen iPhone und iPad bis zu 20 Sekunden für die erste Antwort.
+
+**Schirm aus, ohne zu sperren (Android).** Ein Testgerät am Kabel soll wach bleiben, aber nicht leuchten:
+
+```bash
+devhub device add xiaomi    # einmalig als Testgerät eintragen
+devhub device rest          # Schirm aus, bleibt wach und entsperrt
+devhub device ready         # Schirm an; `toggle` wechselt
+```
+
+Dafür braucht es [scrcpy](https://github.com/Genymobile/scrcpy) im `PATH` oder unter
+`~/.local/share/devhub/scrcpy/` und am Gerät „Aktiv lassen" in den Entwickleroptionen. Nach einem Wackler am
+Kabel geht der Schirm von selbst wieder aus, nach zwei Minuten ohne Verbindung nicht mehr. Nur eingetragene
+Geräte dürfen dunkel bleiben, denn ein entsperrtes Telefon mit schwarzem Schirm sieht aus wie ein gesperrtes.
 
 ## Die Oberfläche
 

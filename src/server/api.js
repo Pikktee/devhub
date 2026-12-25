@@ -23,6 +23,8 @@ import { serviceStatus } from '../service.js'
 import { instance } from '../paths.js'
 import { clearHubLog, recordEvent, readHubLogTail } from '../history.js'
 import { assertOpenablePath, openLocalPath } from '../open.js'
+import { listDevices, setDisplay } from '../devices/index.js'
+import { claim, release } from '../devices/claims.js'
 import { bonjourHost, lanAddress, networkHostFor } from '../net.js'
 
 /** Worktrees, die git kennt, devhub aber noch nicht gestartet hat - damit man sie sieht. */
@@ -131,7 +133,55 @@ export async function overview({ withMemory = false } = {}) {
   }
 }
 
+/**
+ * Wer über die Oberfläche schaltet, hat keinen Ordner. Er gilt als eigener Besitzer, damit
+ * er eine Sitzung nicht stört, ohne es zu merken: Der Hub antwortet mit 409, `force` übergeht das.
+ */
+const deviceCaller = (body) => ({
+  owner: typeof body.owner === 'string' && body.owner ? body.owner : 'devhub-Oberfläche',
+  force: body.force === true
+})
+
+async function deviceById(id) {
+  // Nur Android wird geschaltet; für eine Belegung zählt auch ein iPhone.
+  const device =
+    (await listDevices({ apple: false })).find((d) => d.id === id) ?? (await listDevices()).find((d) => d.id === id)
+  if (!device) throw Object.assign(new Error(`Kein Gerät ${id}`), { status: 404 })
+  return device
+}
+
 export const routes = [
+  {
+    method: 'GET',
+    pattern: /^\/api\/devices$/,
+    handler: async () => ({ devices: await listDevices() })
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/devices\/([^/]+)\/display$/,
+    handler: async (_req, [id], _query, body) => ({
+      display: await setDisplay(await deviceById(id), body.display, deviceCaller(body))
+    })
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/devices\/([^/]+)\/claim$/,
+    handler: async (_req, [id], _query, body) => ({
+      claim: await claim(await deviceById(id), {
+        ...deviceCaller(body),
+        note: String(body.note ?? ''),
+        hours: Number(body.hours ?? 2)
+      })
+    })
+  },
+  {
+    method: 'POST',
+    pattern: /^\/api\/devices\/([^/]+)\/release$/,
+    handler: async (_req, [id], _query, body) => {
+      await release(await deviceById(id), deviceCaller(body))
+      return { claim: null }
+    }
+  },
   {
     method: 'GET',
     pattern: /^\/api\/overview$/,

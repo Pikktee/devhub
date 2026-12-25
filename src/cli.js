@@ -28,6 +28,9 @@ import { runSetup } from './setup.js'
 import { color, dateTime, duration, table } from './util/fmt.js'
 import { portFor, worktreePortFor } from './ports.js'
 import { networkHostFor } from './net.js'
+import { listDevices, markAsTest, setDisplay } from './devices/index.js'
+import { assertFree, claim, ownerOf, release } from './devices/claims.js'
+import { selectDevice } from './devices/parse.js'
 
 const ALIASES = {
   profil: 'profile',
@@ -65,10 +68,13 @@ const ALIASES = {
   wurzel: 'wurzel',
   root: 'wurzel',
   w: 'wurzel',
-  daten: 'data'
+  daten: 'data',
+  notiz: 'note',
+  stunden: 'hours',
+  erzwingen: 'force'
 }
 
-const BOOLEAN_FLAGS = new Set(['all', 'follow', 'dryRun', 'global', 'noGlobal', 'hook', 'noMod', 'json', 'help', 'finder', 'on', 'off', 'keepFiles', 'cleanDeps', 'data'])
+const BOOLEAN_FLAGS = new Set(['all', 'follow', 'dryRun', 'global', 'noGlobal', 'hook', 'noMod', 'json', 'help', 'finder', 'on', 'off', 'keepFiles', 'cleanDeps', 'data', 'force'])
 
 export function parseArgs(argv) {
   const positionals = []
@@ -776,6 +782,79 @@ async function cmdOpen(positionals, flags) {
 
 // ---------------------------------------------------------------- help
 
+// ---------------------------------------------------------------- Testgeräte
+
+const DEVICE_DOTS = { bereit: color.green('●'), dunkel: color.dim('●'), gesperrt: color.yellow('●'), 'nicht erreichbar': color.dim('○') }
+
+function claimText(claim) {
+  if (!claim) return ''
+  const until = new Date(claim.until).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+  return `belegt bis ${until}: ${claim.note || claim.owner}`
+}
+
+async function cmdDevices(_positionals, flags) {
+  const devices = await listDevices()
+  if (flags.json) {
+    // `own` beantwortet nur die CLI: Der Hub kennt den Ordner der Sitzung nicht.
+    const owner = ownerOf()
+    const withOwn = devices.map((d) => ({ ...d, claim: d.claim && { ...d.claim, own: d.claim.owner === owner } }))
+    return console.log(JSON.stringify(withOwn, null, 2))
+  }
+  if (!devices.length) return console.log('Kein Gerät gefunden, weder an adb noch über Xcode.')
+  console.log(
+    table(
+      devices.map((d) => [
+        DEVICE_DOTS[d.state] ?? color.red('●'),
+        d.name,
+        color.dim([d.model, d.os].filter((v) => v && !d.name.includes(v)).join(', ')),
+        d.state,
+        color.dim(d.hint ?? ''),
+        claimText(d.claim)
+      ])
+    )
+  )
+  for (const d of devices) if (d.problem) console.log(color.yellow('! ') + `${d.name}: ${d.problem}`)
+}
+
+async function cmdDevice([action, wanted], flags) {
+  const owner = ownerOf()
+  const force = Boolean(flags.force)
+  const DISPLAY = { rest: 'off', ready: 'on', toggle: 'toggle' }
+  const known = ['claim', 'release', 'check', 'add', 'remove']
+  if (!DISPLAY[action] && !known.includes(action))
+    throw new Error('devhub device rest|ready|toggle|claim|release|check|add|remove [gerät]')
+
+  // Nur wer ein iPhone meint, wartet auf devicectl; der Schirm-Schalter soll sofort reagieren.
+  let devices = await listDevices({ apple: false })
+  // Ohne Namen zählt beim Schirm nur, was eingetragen ist: Das Alltagstelefon hängt oft daneben.
+  if (DISPLAY[action] && !wanted) devices = devices.filter((d) => d.test)
+  let device
+  try {
+    device = selectDevice(devices, wanted)
+  } catch (err) {
+    if (DISPLAY[action] || !wanted) throw err
+    device = selectDevice(await listDevices(), wanted)
+  }
+
+  if (DISPLAY[action]) {
+    const now = await setDisplay(device, DISPLAY[action], { owner, force })
+    console.log(`${device.name}: ${now === 'off' ? 'Schirm aus, das Gerät bleibt wach und entsperrt.' : 'Schirm an.'}`)
+  } else if (action === 'claim') {
+    const hours = flags.hours === undefined ? 2 : Number(flags.hours)
+    await claim(device, { owner, force, hours, note: typeof flags.note === 'string' ? flags.note : '' })
+    console.log(`${device.name} belegt für ${hours} h`)
+  } else if (action === 'release') {
+    await release(device, { owner, force })
+    console.log(`${device.name} frei`)
+  } else if (action === 'check') {
+    assertFree(device, owner)
+    console.log(`${device.name} ist für diesen Ordner frei`)
+  } else {
+    await markAsTest(device, action === 'add')
+    console.log(`${device.name} ist ${action === 'add' ? 'jetzt' : 'kein'} Testgerät${action === 'remove' ? ' mehr' : ''}`)
+  }
+}
+
 const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   Kurzform: dev (Alias)
 
@@ -801,6 +880,12 @@ const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   devhub service install|uninstall     launchd-Dienst
   devhub open [projekt]                im Browser öffnen (--finder / --ordner: Ordner im Finder)
   devhub reveal <projekt>              Projektordner im Finder zeigen
+
+  devhub devices [--json]              Testgeräte: bereit, dunkel, gesperrt oder nicht erreichbar, wer sie belegt
+  devhub device claim|release [gerät]  für diesen Ordner belegen (--notiz Text, --stunden 2) und freigeben
+  devhub device rest|ready|toggle      Schirm des Testgeräts aus (bleibt wach, entsperrt), an, umschalten
+  devhub device check [gerät]          Exit 1, wenn eine andere Sitzung es belegt hat
+  devhub device add|remove <gerät>     als Testgerät eintragen; nur die dürfen dunkel bleiben
 
 Ports: Frontend 51NN, Backend 87NN, NN = Slot; Worktrees 52NN / 88NN.
 Adressen: <projekt>.localhost:<port>; Worktrees <branch-ende>.<projekt>.localhost:<port>,
@@ -829,7 +914,9 @@ const COMMANDS = {
   serve: cmdServe,
   service: cmdService,
   open: cmdOpen,
-  reveal: cmdReveal
+  reveal: cmdReveal,
+  devices: cmdDevices,
+  device: cmdDevice
 }
 
 export async function main(argv) {
