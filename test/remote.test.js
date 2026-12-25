@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -65,6 +67,21 @@ test('ein Code koppelt genau einmal, und im Klartext steht nichts auf der Platte
     assert.equal((await call('unpair', { token, body: {} })).status, 200)
     assert.equal((await call('state', { token })).status, 401)
   }))
+
+test('ein fremder Server hat die Startzeit seines Prozesses, ein gestoppter keine', async () => {
+  const server = createServer().listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const profile = (state, processes) => ({ profile: 'default', state, processes })
+  const project = (name, p) => ({ name, title: name, adopted: true, profiles: [p] })
+  const { servers } = await remote.remoteView({
+    queue: { running: [], waiting: [] },
+    projects: [project('fremd', profile('läuft', [{ foreign: true, port: server.address().port }])), project('aus', profile('gestoppt', []))]
+  })
+  server.close()
+  const age = Date.now() - Date.parse(servers[0].startedAt)
+  assert.ok(age >= 0 && age < 600_000, servers[0].startedAt)
+  assert.equal(servers[1].startedAt, null)
+})
 
 test('Raten und Warten machen den Code ungültig', async () => {
   const code = await remote.createCode()

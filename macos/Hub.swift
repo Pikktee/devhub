@@ -22,6 +22,69 @@ struct Device: Decodable, Identifiable, Equatable {
     let claim: Claim?
 }
 
+/// Ein Eintrag je Projekt und Profil, aus `GET /api/overview`.
+struct Server: Identifiable, Equatable {
+    let project: String
+    let profile: String
+    let title: String
+    let state: String
+    let url: URL?
+    /// Nicht von devhub gestartet. Der Hub beendet nur, was ihm gehört, also gibt es hier keine Knöpfe.
+    let foreign: Bool
+
+    var id: String { "\(project)#\(profile)" }
+    var isStopped: Bool { state == "gestoppt" }
+}
+
+/// Ein schwerer Lauf in der Warteschlange.
+struct Run: Decodable, Identifiable, Equatable {
+    let id: String
+    let label: String
+    let cwd: String
+
+    /// Der Hub hängt oft den ganzen Pfad an den Namen; hier steht der Ordner in der zweiten Zeile.
+    var title: String { label.replacing(" in \(cwd)", with: "") }
+    var folder: String { cwd.split(separator: "/").suffix(2).joined(separator: "/") }
+}
+
+struct Overview: Decodable {
+    struct Queue: Decodable { let running: [Run]; let waiting: [Run] }
+    struct Project: Decodable {
+        struct Profile: Decodable {
+            struct Process: Decodable { let url: String?; let role: String?; let foreign: Bool? }
+            let profile: String
+            let state: String
+            let processes: [Process]
+        }
+        let name: String
+        let title: String
+        let adopted: Bool
+        let profiles: [Profile]
+    }
+
+    let queue: Queue
+    let projects: [Project]
+
+    var servers: [Server] {
+        projects.filter(\.adopted).flatMap { project in
+            project.profiles.map { profile in
+                let page = profile.processes.first { $0.role == "frontend" } ?? profile.processes.first
+                return Server(
+                    project: project.name,
+                    profile: profile.profile,
+                    title: profile.profile == "default" ? project.title : "\(project.title) · \(profile.profile)",
+                    state: profile.state,
+                    url: page?.url.flatMap(URL.init(string:)),
+                    foreign: profile.processes.contains { $0.foreign == true }
+                )
+            }
+        }
+    }
+}
+
+enum ServerAction: String { case up, down, restart }
+enum RunAction: String { case first, free }
+
 enum HubError: LocalizedError {
     /// Eine andere Sitzung benutzt das Gerät. Nur das lässt sich mit „Trotzdem" übergehen.
     case claimed(String)
@@ -63,14 +126,45 @@ struct HubClient {
     func setDisplay(_ id: String, on: Bool, force: Bool) async throws {
         struct Body: Encodable { let display: String; let force: Bool }
         let body = try JSONEncoder().encode(Body(display: on ? "on" : "off", force: force))
-        _ = try await send("api/devices/\(id)/display", body: body)
+        _ = try await send("api/devices/\(Self.segment(id))/display", body: body)
     }
 
-    private func send(_ path: String, query: String? = nil, body: Data? = nil) async throws -> Data {
+    func overviewData() async throws -> Overview {
+        try JSONDecoder().decode(Overview.self, from: try await send("api/overview"))
+    }
+
+    /// Starten wartet, bis der Server antwortet. Dass etwas nicht geklappt hat, steht auch bei 200 in `warnings`.
+    func server(_ server: Server, _ action: ServerAction) async throws {
+        struct Body: Encodable { let profile: String }
+        struct Answer: Decodable { let ok: Bool?; let warnings: [String]? }
+        let data = try await send(
+            "api/projects/\(Self.segment(server.project))/\(action.rawValue)",
+            body: try JSONEncoder().encode(Body(profile: server.profile)), timeout: 150
+        )
+        let answer = try JSONDecoder().decode(Answer.self, from: data)
+        if answer.ok == false {
+            // Danach kommen Logzeilen, die in der Übersicht besser zu lesen sind.
+            let reasons = (answer.warnings ?? []).map { warning in
+                String(warning.prefix { $0 != "\n" }).replacing(" Letzte Zeilen:", with: " Mehr im Log der Übersicht.")
+            }
+            throw HubError.refused(reasons.isEmpty ? "Das hat nicht geklappt." : reasons.joined(separator: "\n"))
+        }
+    }
+
+    func run(_ id: String, _ action: RunAction) async throws {
+        _ = try await send("api/queue/\(Self.segment(id))/\(action.rawValue)", body: Data("{}".utf8))
+    }
+
+    /// Projektnamen können Schrägstriche enthalten (`t640/beacon`).
+    private static func segment(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text
+    }
+
+    private func send(_ path: String, query: String? = nil, body: Data? = nil, timeout: Double = 45) async throws -> Data {
         var parts = URLComponents(string: "http://127.0.0.1:\(port)")!
-        parts.path = "/" + path
+        parts.percentEncodedPath = "/" + path
         parts.query = query
-        var request = URLRequest(url: parts.url!, timeoutInterval: 45)
+        var request = URLRequest(url: parts.url!, timeoutInterval: timeout)
         if let body {
             request.httpMethod = "POST"
             request.httpBody = body
@@ -166,5 +260,69 @@ final class DeviceStore {
     func dismiss(_ id: String) {
         messages[id] = nil
         claimed[id] = nil
+    }
+}
+
+/// Server und Warteschlange. Getrennt von den Geräten, weil diese Abfrage kein Telefon berührt.
+@MainActor @Observable
+final class WorkStore {
+    private(set) var reachable = false
+    private(set) var servers: [Server] = []
+    private(set) var running: [Run] = []
+    private(set) var waiting: [Run] = []
+    private(set) var busy: Set<String> = []
+    private(set) var messages: [String: String] = [:]
+
+    let client: HubClient
+
+    init(client: HubClient = .fromRegistry()) {
+        self.client = client
+    }
+
+    func watch() async {
+        while !Task.isCancelled {
+            await refresh()
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    private func refresh() async {
+        do {
+            let fresh = try await client.overviewData()
+            servers = fresh.servers
+            running = fresh.queue.running
+            waiting = fresh.queue.waiting
+            reachable = true
+        } catch is CancellationError {
+            // Fenster zu, kein Befund.
+        } catch let error as URLError where error.code == .cancelled {
+            // Dasselbe, so meldet es URLSession.
+        } catch {
+            reachable = false
+        }
+    }
+
+    func perform(_ action: ServerAction, on server: Server) async {
+        await perform(server.id) { try await self.client.server(server, action) }
+    }
+
+    func perform(_ action: RunAction, on run: Run) async {
+        await perform(run.id) { try await self.client.run(run.id, action) }
+    }
+
+    private func perform(_ id: String, _ work: () async throws -> Void) async {
+        guard busy.insert(id).inserted else { return }
+        messages[id] = nil
+        do {
+            try await work()
+        } catch {
+            messages[id] = error.localizedDescription
+        }
+        await refresh()
+        busy.remove(id)
+    }
+
+    func dismiss(_ id: String) {
+        messages[id] = nil
     }
 }

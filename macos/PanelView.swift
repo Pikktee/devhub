@@ -3,20 +3,49 @@ import SwiftUI
 
 struct PanelView: View {
     let store: DeviceStore
+    let work: WorkStore
+    @State private var contentHeight: CGFloat = 200
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Testgeräte")
-                .font(.headline)
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-            DeviceList(store: store)
-            Divider().padding(.top, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if work.reachable { QueueSection(work: work) }
+                    SectionTitle("Testgeräte")
+                    DeviceList(store: store)
+                    // Zuletzt, weil die Liste lang werden kann
+                    if work.reachable { ServerSection(work: work) }
+                }
+                .padding(.bottom, 8)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // Ein ScrollView hat keine eigene Höhe: so hoch wie der Inhalt, aber nie höher als der Bildschirm.
+            .frame(height: min(contentHeight, 560))
+            Divider()
             PanelFooter(overview: store.client.overview)
         }
-        .frame(width: 320)
-        .task { await store.watch() }
+        .frame(width: 340)
+        .task {
+            async let devices: Void = store.watch()
+            async let servers: Void = work.watch()
+            _ = await (devices, servers)
+        }
+    }
+}
+
+struct SectionTitle: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
     }
 }
 
@@ -41,7 +70,7 @@ private struct DeviceList: View {
     }
 }
 
-private struct Notice: View {
+struct Notice: View {
     let text: String
 
     init(_ text: String) { self.text = text }

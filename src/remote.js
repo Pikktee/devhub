@@ -4,6 +4,7 @@ import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { configDir } from './paths.js'
 import { listDevices, setDisplay } from './devices/index.js'
+import { listenerOn, startTimeOf } from './probe.js'
 import { freeSlot, moveToFront } from './queue.js'
 import { withLock } from './registry.js'
 import { down, restart, up } from './supervisor.js'
@@ -99,26 +100,34 @@ function deviceOf(req) {
 /** Der Ordner steht schon daneben; Pfade mit dem Benutzernamen gehen niemanden etwas an. */
 const withoutHome = (text) => String(text).replaceAll(homedir(), '~')
 
+/** Was devhub nicht gestartet hat, hat keinen Vermerk. Gerade so etwas bleibt gern liegen, also den Prozess fragen. */
+async function startOf(profile) {
+  if (profile.startedAt) return profile.startedAt
+  const proc = profile.processes.find((p) => p.foreign && p.port)
+  const started = new Date((await startTimeOf(proc && (await listenerOn(proc.port))?.pid)) ?? NaN)
+  return Number.isNaN(started.getTime()) ? null : started.toISOString()
+}
+
 /** Nur, was die Fernbedienung anzeigt: keine Pfade, keine Befehle, keine Logs. */
-export function remoteView({ projects, queue }) {
+export async function remoteView({ projects, queue }) {
   const run = (t) => {
     const folder = t.cwd.split('/').slice(-2).join('/')
     return { id: t.id, label: withoutHome(t.label.replace(` in ${t.cwd}`, '')), folder, queuedAt: t.queuedAt, startedAt: t.startedAt }
   }
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
-    servers: projects
+    servers: await Promise.all(projects
       .filter((p) => p.adopted)
       .flatMap((p) =>
-        p.profiles.map((profile) => ({
+        p.profiles.map(async (profile) => ({
           name: p.name,
           title: p.title,
           profile: profile.profile,
           state: profile.state,
-          startedAt: profile.startedAt ?? null,
+          startedAt: profile.state === 'gestoppt' ? null : await startOf(profile),
           foreign: profile.processes.some((proc) => proc.foreign)
         }))
-      )
+      ))
   }
 }
 
