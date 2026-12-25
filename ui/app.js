@@ -945,9 +945,17 @@ function speicherSummeVon(profil) {
   return (profil.processes ?? []).reduce((s, p) => s + (p.memory ?? 0), 0)
 }
 
-/** Zustandstext für laufende Zeilen - Laufzeit und RAM als zwei Maßzahlen. */
+/** Wann zuletzt benutzt, sonst die Laufzeit. `exact: false`: Weiter zurück reicht die Beobachtung nicht. */
+function nutzung({ lastUse, startedAt }) {
+  if (!lastUse) return `läuft ${dauer(startedAt)}`
+  const her = dauer(lastUse.at).replace(/ h .*/, ' h')
+  if (!lastUse.exact) return `≥ ${her} unbenutzt`
+  return Date.now() - Date.parse(lastUse.at) < 120_000 ? 'gerade benutzt' : `benutzt vor ${her}`
+}
+
+/** Zustandstext für laufende Zeilen - letzte Benutzung und RAM. Die Laufzeit steht in den Einzelheiten. */
 function metaLaufend(profil) {
-  return [profil.state === 'teilweise' ? 'teilweise' : '', dauer(profil.startedAt), speicher(speicherSummeVon(profil))].filter(Boolean).join(' · ')
+  return [profil.state === 'teilweise' ? 'teilweise' : '', nutzung(profil), speicher(speicherSummeVon(profil))].filter(Boolean).join(' · ')
 }
 
 const punktKlasse = (state) =>
@@ -1317,7 +1325,7 @@ function rendereRechner(daten) {
   </li>`
   const liste = (titel, zeilen) => `<div><h3>${h(titel)}</h3><ul>${zeilen.join('')}</ul></div>`
   const alt = (s) => `<div class="vergessen">
-    <span><b>${h(s.session ?? s.title)}</b> läuft seit ${dauer(s.since).replace(' d', ' Tagen')}${s.memory ? ` und hält ${speicher(s.memory)}` : ''}</span>
+    <span><b>${h(s.session ?? s.title)}</b> ${s.lastUse ? `seit ${s.lastUse.exact ? '' : 'mindestens '}${dauer(s.lastUse.at).replace(' d', ' Tagen')} unbenutzt` : `läuft seit ${dauer(s.since).replace(' d', ' Tagen')}`}${s.memory ? ` und hält ${speicher(s.memory)}` : ''}</span>
     <button type="button" class="knopf leise" data-aktion="stopp" data-projekt="${h(s.name)}" data-profil="${h(s.profile)}">Stoppen</button>
   </div>`
   const html = `<div class="rechner-kopf">
@@ -1378,7 +1386,7 @@ function rendereWarteschlange() {
     }</span>
     <span class="name"><span class="name-text"><span title="${h(t.label)}">${h(t.sessionTitle ?? laufName(t))}</span>${t.sessionTitle ? `<span class="sub" title="${h(t.label)}">${h(laufName(t))}</span>` : ''}</span></span>
     <span class="adr aus" title="${h(t.cwd)}">${h(t.cwd.split('/').slice(-2).join('/'))}</span>
-    <span class="meta">${t.startedAt ? (t.pausedAt ? `angehalten, Speicher knapp ${dauer(t.pausedAt)}` : `läuft ${dauer(t.startedAt)}`) + (t.progress ? `<span class="fortschritt">${h(t.progress.text)}${t.progress.percent === null ? '' : `<progress max="100" value="${t.progress.percent}" aria-hidden="true"></progress>`}</span>` : '') : `${t.waitsFor === 'memory' ? 'wartet auf Arbeitsspeicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
+    <span class="meta">${t.startedAt ? (t.pausedAt ? `angehalten, Speicher knapp ${dauer(t.pausedAt)}` : `läuft ${dauer(t.startedAt)}`) + (t.memory ? ` · ${speicher(t.memory)}` : '') + (t.progress ? `<span class="fortschritt">${h(t.progress.text)}${t.progress.percent === null ? '' : `<progress max="100" value="${t.progress.percent}" aria-hidden="true"></progress>`}</span>` : '') : `${t.waitsFor === 'memory' ? 'wartet auf Arbeitsspeicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
     <span class="aktionen">${
       t.startedAt ? aktionenMenu([menuKnopf('Platz freigeben', { aktion: 'platz-frei', projekt: t.id })]) : ''
     }</span>
@@ -1522,8 +1530,9 @@ function primaerAktionHtml(projekt, profil) {
 }
 
 function zustandLabel(profil) {
-  if (profil.state === 'läuft') return dauer(profil.startedAt)
-  if (profil.state === 'teilweise') return 'teilweise · ' + dauer(profil.startedAt)
+  const zeiten = [`läuft ${dauer(profil.startedAt)}`, profil.lastUse && nutzung(profil)].filter(Boolean).join(' · ')
+  if (profil.state === 'läuft') return zeiten
+  if (profil.state === 'teilweise') return 'teilweise · ' + zeiten
   return profil.state === 'gestoppt' ? 'gestoppt' : profil.state
 }
 
@@ -2473,7 +2482,7 @@ async function laden({ ohneRoute = false, ruhig = false, erzwingen = false } = {
   zustand.ladenLaufend = true
   try {
     if (zustand.ansicht === 'uebersicht') ladeRechner()
-    const daten = await api('/api/overview?memory=1')
+    const daten = await api('/api/overview')
     zustand.daten = daten
     zustand.standVon = new Date()
     zeigeVeraltet(false)

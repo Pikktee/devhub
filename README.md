@@ -70,7 +70,7 @@ in dem du gerade stehst. Ohne Argument gilt ebenfalls das aktuelle Verzeichnis.
 
 | Befehl | Was er tut |
 | --- | --- |
-| `devhub status [projekt]` | Was läuft, unter welcher Adresse, seit wann |
+| `devhub status [projekt]` | Was läuft, unter welcher Adresse, seit wann, zuletzt benutzt wann |
 | `devhub up <projekt>` | Starten. Läuft es schon, passiert nichts |
 | `devhub down <projekt>` | Die ganze Prozessgruppe stoppen, `--alle` stoppt alles |
 | `devhub restart <projekt>` | Stoppen und neu starten |
@@ -285,7 +285,14 @@ letzten Minute), verfügbarer Arbeitsspeicher und freier Platz auf den Platten, 
 steht getrennt, wer den Prozessor und wer den Arbeitsspeicher braucht. Prozesse werden dem zugeordnet, der sie gestartet hat: einem schweren Lauf, einem Server,
 einer Claude-Sitzung oder einer App. Statt `ffmpeg` steht da also der Name der Sitzung.
 
-Gemessen wird alle 15 Sekunden ohne Adminrechte. Der Verlauf der letzten Stunde liegt nur im Speicher des Hubs.
+Gemessen wird alle 15 Sekunden ohne Adminrechte. Der Speicher je Prozess kommt alle
+zwei Minuten aus `top` und enthält, was macOS komprimiert oder ausgelagert hat. `ps` ließe das weg. Der Verlauf der letzten Stunde liegt nur im Speicher des Hubs.
+
+**Zuletzt benutzt:** An derselben Messung liest devhub ab, wann ein Server zuletzt etwas zu tun hatte: Sein Log ist
+gewachsen, er hat gerechnet (über 5 % eines Kerns), oder eine Verbindung blieb länger als eine Minute offen. Das ist eine
+Schätzung: Auch ein vergessener Tab hält eine Verbindung. Stehen im Log Zugriffe, gilt sie rückwirkend, sonst heißt es
+„seit mindestens …“, gezählt ab dem ersten Blick. Zusätzlich kostet das ein `stat` je Log und einmal in der Minute
+`netstat`. Gestoppt wird nichts von selbst. Der Stand liegt in `~/.local/state/devhub/activity.json`.
 
 **Schwere Läufe** starten erst, wenn mindestens 15 % Arbeitsspeicher verfügbar sind, spätestens aber nach zehn Minuten.
 `DEVHUB_MIN_MEMORY` ändert die Grenze, `0` schaltet das Warten ab.

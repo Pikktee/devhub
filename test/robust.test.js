@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync, writeSync, utimesSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -72,7 +72,9 @@ test('Logs werden vom Ende gelesen und so gekürzt, dass offene Dateien weitersc
   for (let i = 0; i < 3000; i++) writeSync(fd, `Zeile ${i} äöü\n`)
   assert.match(readTail(file, 100).toString(), /^Zeile \d+ äöü\n/)
   assert.deepEqual(trimLogs({ dir, max: 100_000 }), [])
+  utimesSync(file, 1000, 1000)
   assert.equal(trimLogs({ dir, max: 10_000, keep: 2000 }).length, 1)
+  assert.equal(statSync(file).mtimeMs, 1_000_000) // Kürzen ist keine Nutzung
   assert.ok(statSync(file).size <= 2000)
   writeSync(fd, 'danach\n')
   closeSync(fd)

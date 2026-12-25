@@ -9,7 +9,7 @@ import { hostFor, portFor, urlFor, urlForRole, worktreePortFor } from './ports.j
 import { listWorktrees } from './git.js'
 import { copyWorktreeData, missingPreparation } from './worktree.js'
 import { bindHostFor, networkHostFor } from './net.js'
-import { isAlive, listenerOn, listeningPortsOfGroup, memoryOfGroup, ownsGroup, probePort, startTimeOf } from './probe.js'
+import { isAlive, listenerOn, listeningPortsOfGroup, ownsGroup, probePort, startTimeOf } from './probe.js'
 import { tailLog } from './logs.js'
 import { logLine, openLog, startProcess, stopGroup } from './runners/process.js'
 import { composeDown, composeServices, composeUp, dockerAvailable } from './runners/compose.js'
@@ -383,7 +383,7 @@ export async function sinceOf({ state, startedAt, processes }) {
   return since
 }
 
-export async function instanceStatus(project, profile, recorded, { withMemory = false } = {}) {
+export async function instanceStatus(project, profile, recorded) {
   const specs = project.profiles[profile] ?? []
   const front = frontOf(specs)
   const processes = []
@@ -407,7 +407,6 @@ export async function instanceStatus(project, profile, recorded, { withMemory = 
       logFile: rec?.logFile ?? (project.name ? logFileFor(project.name, profile, spec.name) : undefined),
       listening,
       alive,
-      memory: withMemory && rec?.pgid && alive ? await memoryOfGroup(rec.pgid) : 0,
       foreign: listening && !rec
     })
   }
@@ -423,12 +422,12 @@ export async function instanceStatus(project, profile, recorded, { withMemory = 
   }
 }
 
-export async function statusOf(registry, name, { withMemory = false } = {}) {
+export async function statusOf(registry, name) {
   const project = describeProject(registry, name)
   if (!project) return null
   const profiles = []
   for (const profile of Object.keys(project.profiles)) {
-    profiles.push(await instanceStatus(project, profile, stateStore.get(name, profile), { withMemory }))
+    profiles.push(await instanceStatus(project, profile, stateStore.get(name, profile)))
   }
   return { project, profiles }
 }

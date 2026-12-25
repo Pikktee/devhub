@@ -11,7 +11,7 @@ process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'devhub-claude-'))
 process.env.DEVHUB_MIN_MEMORY = '0'
 delete process.env.HEAVY_SLOT_HELD
 
-const { assess, createMonitor, diskLevel, groupProcesses, memoryLevel, parseCpuTime, parseProcesses, programOf, rank, spentSince, staleServers } = await import('../src/system.js')
+const { assess, createMonitor, diskLevel, groupProcesses, memoryLevel, parseCpuTime, parseProcesses, memoryOfTree, parseFootprints, programOf, rank, spentSince, staleServers } = await import('../src/system.js')
 const { parseMemory } = await import('../src/util/memory.js')
 const { createAlerts, deliver } = await import('../src/alerts.js')
 const { snapshot } = await import('../src/queue.js')
@@ -100,6 +100,9 @@ test('findet Server, die seit Tagen laufen, aber keine fremden', () => {
   })
   const projects = [project('alt', '2026-12-20T12:00:00Z'), project('neu', '2026-12-25T10:00:00Z'), project('fremd', '2026-12-20T12:00:00Z', { foreign: true })]
   assert.deepEqual(staleServers(projects, now).map((s) => [s.name, s.memory]), [['alt', 5]])
+  // Was lange läuft, aber benutzt wird, ist nicht vergessen.
+  projects[0].profiles[0].lastUse = { at: '2026-12-25T11:00:00Z', exact: true }
+  assert.deepEqual(staleServers(projects, now), [])
 })
 
 test('misst diesen Rechner', async () => {
@@ -210,4 +213,36 @@ test('ein schwerer Lauf wartet auf freien Speicher, aber nicht ewig', async () =
   assert.ok(waiting, 'meldet sich als wartend auf Speicher')
   assert.equal(await done, 0)
   assert.match(out, /wartet auf freien Arbeitsspeicher \(\d+ % verfügbar\)/)
+})
+
+test('scheitert die Prozessliste einmal, zählt danach nicht alte Rechenzeit als neue', async () => {
+  const line = (time) => `  11  1  11  ${time}  1000  /opt/x/alt`
+  const answers = [line('100:00.00'), null, line('100:00.00'), line('100:00.01')]
+  const seen = []
+  const activity = { observe: async ({ processes }) => void seen.push(processes[0].cpu), close() {} }
+  const monitor = createMonitor({ everyMs: 20, activity, top: async () => '', ps: async () => (answers.length > 1 ? answers.shift() : answers[0]) })
+  monitor.start()
+  for (let i = 0; i < 200 && seen.length < 3; i++) await new Promise((r) => setTimeout(r, 20))
+  monitor.stop()
+  assert.ok(seen.length >= 3)
+  assert.ok(Math.max(...seen) < 1, String(seen))
+})
+
+test('Speicher zählt mit, was macOS komprimiert hat, und samt allem Gestarteten', async () => {
+  assert.deepEqual([...parseFootprints('PID    MEM\n11     916M+\n12*    5024K\n13     2G-\n')], [[11, 916 * 1024 ** 2], [12, 5024 * 1024], [13, 2 * 1024 ** 3]])
+  assert.equal(parseFootprints(null).size, 0)
+  const all = [[1, 0, 1], [2, 1, 10], [3, 2, 100], [4, 1, 1000]].map(([pid, ppid, rss]) => ({ pid, ppid, rss }))
+  assert.equal(memoryOfTree(all, [2, 99]), 110)
+
+  let asked = 0
+  const text = ['  21  1  21  0:01.00  1000  /x/web', '  22  21  21  0:01.00  2000  /x/kind', '  30  1  30  0:01.00  50  /x/tool', '  31  30  30  0:01.00  10  devhub queue hold film'].join('\n')
+  const monitor = createMonitor({ everyMs: 20, ps: async () => text, top: async () => (asked++, '21  900M\n') })
+  assert.equal(monitor.memoryOfGroup(21), 0)
+  await monitor.read()
+  assert.equal(monitor.memoryOfGroup(21), 900 * 1024 ** 2 + 2000 * 1024) // das Kind kennt `top` noch nicht
+  assert.equal(monitor.memoryOfRun({ processes: [{ pid: 31 }] }), 60 * 1024) // das Werkzeug, das den Platz hält
+  monitor.start()
+  await new Promise((r) => setTimeout(r, 120))
+  monitor.stop()
+  assert.equal(asked, 1)
 })

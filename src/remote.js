@@ -126,7 +126,8 @@ export function remoteView({ projects, queue }) {
     startedAt: t.startedAt,
     waitsFor: t.waitsFor ?? null,
     pausedAt: t.pausedAt ?? null,
-    progress: t.progress ?? null
+    progress: t.progress ?? null,
+    memory: t.memory ?? 0
   })
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
@@ -140,6 +141,8 @@ export function remoteView({ projects, queue }) {
           profile: profile.profile,
           state: profile.state,
           startedAt: profile.since ?? null,
+          lastUse: profile.lastUse ?? null,
+          memory: profile.processes.reduce((sum, proc) => sum + (proc.memory ?? 0), 0),
           ...progressOf(p.name, profile),
           foreign: profile.processes.some((proc) => proc.foreign),
           view: profile.processes.find((proc) => proc.phoneUrl && proc.listening && !proc.foreign)?.phoneUrl ?? null

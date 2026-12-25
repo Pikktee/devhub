@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { logDir } from './paths.js'
 
@@ -44,9 +44,10 @@ export function trimLogs({ dir = logDir, max = MAX_BYTES, keep = KEEP_BYTES } = 
   for (const name of names) {
     const file = join(dir, name)
     try {
-      const { size } = statSync(file)
+      const { size, atime, mtime } = statSync(file)
       if (size <= max) continue
       writeFileSync(file, readTail(file, keep))
+      utimesSync(file, atime, mtime) // sonst sähe es aus, als hätte der Server eben etwas getan
       trimmed.push({ file, before: size })
     } catch {
       /* eben gelöscht oder nicht lesbar */

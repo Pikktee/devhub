@@ -18,6 +18,7 @@ import { measureMemory } from './util/memory.js'
  * Alles ohne Adminrechte und ohne Zusatzprogramm. Temperatur und Lüfter fehlen deshalb.
  */
 export const SAMPLE_MS = 15_000
+const FOOTPRINT_MS = 115_000
 const HISTORY_POINTS = 240 // eine Stunde
 const STALE_MS = 48 * 60 * 60_000
 const GB = 1024 ** 3
@@ -96,6 +97,25 @@ export function parseProcesses(text) {
     if (pid) list.push({ pid: +pid, ppid: +ppid, pgid: +pgid, time: parseCpuTime(time), rss: rss * 1024, command })
   }
   return list
+}
+
+/**
+ * Belegter Speicher je Prozess, wie ihn die Aktivitätsanzeige nennt. `ps` lässt weg, was macOS komprimiert oder
+ * ausgelagert hat: Ein ruhender Server mit 900 MB stünde dort mit 10 MB.
+ */
+export function parseFootprints(text) {
+  const unit = { B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3 }
+  return new Map([...(text ?? '').matchAll(/^\s*(\d+)\*?\s+(\d+)([BKMG])/gm)].map(([, pid, n, u]) => [Number(pid), n * unit[u]]))
+}
+
+/** Speicher dieser Prozesse und allem, was sie gestartet haben. */
+export function memoryOfTree(processes, pids) {
+  const children = new Map()
+  for (const p of processes) children.set(p.ppid, [...(children.get(p.ppid) ?? []), p])
+  const byPid = new Map(processes.map((p) => [p.pid, p]))
+  const found = new Set(pids.filter((pid) => byPid.has(pid)))
+  for (const pid of found) for (const child of children.get(pid) ?? []) found.add(child.pid)
+  return [...found].reduce((sum, pid) => sum + byPid.get(pid).rss, 0)
 }
 
 /** Rechenzeit seit der vorigen Messung. Wer damals noch nicht lief, hat alles seitdem verbraucht. */
@@ -285,17 +305,18 @@ export async function rank(samples, { cores = cpus().length || 1, limit = 5 } = 
   }
 }
 
-/** Server, die seit Tagen laufen. Oft vergessen, und jeder hält einige hundert MB. */
+/** Server, die seit Tagen niemand benutzt hat. Oft vergessen, und jeder hält einige hundert MB. */
 export function staleServers(projects, now = Date.now()) {
   return projects.flatMap((p) =>
     (p.profiles ?? [])
-      .filter(({ state, since, processes = [] }) => state === 'läuft' && since && now - Date.parse(since) > STALE_MS && !processes.some((x) => x.foreign))
+      .filter(({ state, since, lastUse, processes = [] }) => state === 'läuft' && since && now - Date.parse(lastUse?.at ?? since) > STALE_MS && !processes.some((x) => x.foreign))
       .map((profile) => ({
         name: p.name,
         title: p.title,
         session: p.sessionTitle ?? null,
         profile: profile.profile,
         since: profile.since,
+        lastUse: profile.lastUse ?? null,
         memory: (profile.processes ?? []).reduce((sum, x) => sum + (x.memory ?? 0), 0)
       }))
   )
@@ -304,31 +325,45 @@ export function staleServers(projects, now = Date.now()) {
 /* ---------- Beobachter im Hub ---------- */
 
 /** Misst im Takt und merkt sich den Verlauf der letzten Stunde und die Verbraucher der letzten Minute. */
-export function createMonitor({ everyMs = SAMPLE_MS } = {}) {
+export function createMonitor({ everyMs = SAMPLE_MS, activity, ps = () => run('/bin/ps', ['-Awwo', 'pid=,ppid=,pgid=,time=,rss=,command=']), top = () => run('/usr/bin/top', ['-l', '1', '-F', '-R', '-stats', 'pid,mem']) } = {}) {
   let before = null
   let current = null
   let ranking = null
   let running = null
+  let footprints = new Map()
+  let weighedAt = 0
   const history = []
   const recent = []
 
   async function look() {
     const at = Date.now()
     const used = ticks()
-    const processes = parseProcesses(await run('/bin/ps', ['-Awwo', 'pid=,ppid=,pgid=,time=,rss=,command=']))
+    const processes = parseProcesses(await ps())
     return { at, used, processes, times: new Map(processes.map((p) => [p.pid, p.time])) }
   }
 
   async function measure() {
     const now = await look()
+    // Unter Last scheitert `ps` manchmal. Ohne Vergleich zählte danach alle Rechenzeit seit dem Start als eben verbraucht.
+    if (!now.processes.length) return current
+    // Kostet 0,3 s Rechenzeit, darum nur alle zwei Minuten. Wer jünger ist, zählt so lange nach `ps`.
+    if (now.at - weighedAt >= FOOTPRINT_MS) {
+      const found = parseFootprints(await top())
+      if (found.size) footprints = found
+      weighedAt = now.at
+    }
+    for (const p of now.processes) p.rss = footprints.get(p.pid) ?? p.rss
     if (!before) return void (before = now)
     const [measured, disks, owners] = await Promise.all([measureMemory(), measureDisks(loadRegistry().settings.roots ?? []), ownersOf(now.processes)])
     // Eine gescheiterte Messung ist keine Speichernot: Es gilt der letzte Stand.
     const memory = measured.available === null ? (current?.memory ?? { ...measured, available: 100 }) : measured
+    const seconds = (now.at - before.at) / 1000
+    const spent = spentSince(now.processes, before.times)
+    await activity?.observe({ at: now.at, seconds, processes: spent }).catch((err) => console.error(`${timestamp()} devhub  Nutzung: ${err.message}`))
     recent.push({
-      seconds: (now.at - before.at) / 1000,
+      seconds,
       percent: busyBetween(before.used, now.used),
-      groups: groupProcesses(spentSince(now.processes, before.times), owners)
+      groups: groupProcesses(spent, owners)
     })
     before = now
     while (recent.length > Math.max(1, Math.round(60_000 / everyMs))) recent.shift()
@@ -376,7 +411,17 @@ export function createMonitor({ everyMs = SAMPLE_MS } = {}) {
     stop() {
       clearTimeout(timer)
       timer = undefined
+      activity?.close()
     },
-    read
+    read,
+    /** Aus der letzten Messung, ohne neue Abfrage. */
+    memoryOfGroup: (pgid) => (before?.processes ?? []).reduce((sum, p) => sum + (p.pgid === pgid ? p.rss : 0), 0),
+    memoryOfRun(ticket) {
+      const all = before?.processes ?? []
+      const pids = ticket.processes.map((p) => p.pid)
+      // `queue hold` hält nur den Platz, gerechnet wird in dem Werkzeug darüber.
+      const holders = all.filter((p) => pids.includes(p.pid) && / queue hold /.test(p.command) && p.ppid > 1)
+      return memoryOfTree(all, [...pids, ...holders.map((p) => p.ppid)])
+    }
   }
 }

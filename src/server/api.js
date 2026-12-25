@@ -22,6 +22,7 @@ import { cleanProjectArtifacts, listProjectArtifacts } from '../clean.js'
 import { serviceStatus } from '../service.js'
 import { instance } from '../paths.js'
 import { clearHubLog, recordEvent, readHubLogTail } from '../history.js'
+import { createActivity } from '../activity.js'
 import { assertOpenablePath, openLocalPath } from '../open.js'
 import { tailLog } from '../logs.js'
 import { listDevices, setDisplay } from '../devices/index.js'
@@ -42,26 +43,28 @@ function pendingWorktreesOf(registry, project) {
     .map((w) => ({ path: w.path, branch: w.branch, label: registryStore.worktreeLabel(w) }))
 }
 
-export const monitor = createMonitor()
+const activity = createActivity()
+export const monitor = createMonitor({ activity })
 
 export async function systemState() {
-  const [now, { projects }] = await Promise.all([monitor.read(), sharedOverview({ withMemory: true })])
+  const [now, { projects }] = await Promise.all([monitor.read(), sharedOverview()])
   return { ...now, stale: staleServers(projects) }
 }
 
 /** Die Schlange, dazu wo und in welcher Sitzung jeder Lauf entstand. */
 async function describedQueue() {
   const { running, waiting } = await snapshot()
-  const described = (ticket) => ({ ...ticket, ...placeOf(ticket) })
+  const described = (ticket) => ({ ...ticket, ...placeOf(ticket), memory: monitor.memoryOfRun(ticket) })
   return { running: running.map(described), waiting: waiting.map(described) }
 }
 
-async function projectPayload(registry, project, { withMemory = false } = {}) {
+async function projectPayload(registry, project) {
   const profiles = []
   if (project.adopted) {
     for (const profile of Object.keys(project.profiles)) {
-      const status = await instanceStatus(project, profile, stateStore.get(project.name, profile), { withMemory })
-      profiles.push({ ...status, since: await sinceOf(status) })
+      const status = await instanceStatus(project, profile, stateStore.get(project.name, profile))
+      for (const proc of status.processes) proc.memory = proc.pgid && proc.alive ? monitor.memoryOfGroup(proc.pgid) : 0
+      profiles.push({ ...status, since: await sinceOf(status), lastUse: status.state === 'gestoppt' ? null : activity.lastUseOf(project.name, profile, status.startedAt) })
     }
   } else {
     for (const [profile, specs] of Object.entries(project.profiles)) {
@@ -115,26 +118,27 @@ function withWorktrees(projects, worktrees) {
  * Wer gleichzeitig oder kurz danach fragt, bekommt deshalb dieselbe Antwort.
  */
 const OVERVIEW_TTL_MS = 2000
-const recent = new Map()
+let recent = null
 
 export function forgetOverview() {
-  recent.clear()
+  recent = null
 }
 
-export function sharedOverview({ withMemory = false } = {}) {
-  const hit = recent.get(withMemory)
-  if (hit && Date.now() < hit.until) return hit.answer
-  const entry = { until: Infinity, answer: overview({ withMemory }) }
-  recent.set(withMemory, entry)
+export function sharedOverview() {
+  if (recent && Date.now() < recent.until) return recent.answer
+  const entry = { until: Infinity, answer: overview() }
+  recent = entry
   // Die Frist zählt ab der Antwort: Unter Last dauert das Messen selbst länger.
   entry.answer.then(
     () => (entry.until = Date.now() + OVERVIEW_TTL_MS),
-    () => recent.get(withMemory) === entry && recent.delete(withMemory)
+    () => {
+      if (recent === entry) recent = null
+    }
   )
   return entry.answer
 }
 
-export async function overview({ withMemory = false } = {}) {
+export async function overview() {
   await pruneWorktrees()
   const registry = registryStore.load()
   const projects = await Promise.all(
@@ -142,7 +146,7 @@ export async function overview({ withMemory = false } = {}) {
       const all = listProjects(registry)
       return withWorktrees(all, listWorktreeInstances(registry, new Map(all.map((p) => [p.name, p]))))
     })().map((project) =>
-      projectPayload(registry, project, { withMemory })
+      projectPayload(registry, project)
     )
   )
 
@@ -288,7 +292,7 @@ export const routes = [
   {
     method: 'GET',
     pattern: /^\/api\/overview$/,
-    handler: async (_req, _params, query) => sharedOverview({ withMemory: query.get('memory') === '1' })
+    handler: async () => sharedOverview()
   },
   {
     method: 'GET',
@@ -297,7 +301,7 @@ export const routes = [
       const registry = registryStore.load()
       const project = describeProject(registry, name)
       if (!project) throw Object.assign(new Error(`${name} ist unbekannt`), { status: 404 })
-      return projectPayload(registry, project, { withMemory: true })
+      return projectPayload(registry, project)
     }
   },
   {

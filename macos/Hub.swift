@@ -35,12 +35,30 @@ struct Server: Identifiable, Equatable {
     /// Nicht von devhub gestartet. Der Hub beendet nur, was ihm gehört, also gibt es hier keine Knöpfe.
     let foreign: Bool
     let since: Date?
+    let lastUse: LastUse?
+    let memory: Double
     let logs: [Log]
 
     struct Log: Equatable { let name: String; let file: URL }
 
     var id: String { "\(project)#\(profile)" }
     var isStopped: Bool { state == "gestoppt" }
+}
+
+/// Arbeitsspeicher, auch der komprimierte und ausgelagerte.
+func memorySize(_ bytes: Double) -> String { Int64(bytes).formatted(.byteCount(style: .memory)) }
+
+/// Wann ein Server zuletzt benutzt wurde. Ohne `exact` reicht die Beobachtung nicht weiter zurück.
+struct LastUse: Decodable, Equatable {
+    let at: String
+    let exact: Bool
+
+    var date: Date? { Date(hubTime: at) }
+    var text: String? {
+        guard let date else { return nil }
+        if !exact { return "Seit mindestens \(date.age()) unbenutzt" }
+        return Date.now.timeIntervalSince(date) < 120 ? "Gerade benutzt" : "Zuletzt benutzt vor \(date.age())"
+    }
 }
 
 /// Ein schwerer Lauf in der Warteschlange.
@@ -55,12 +73,13 @@ struct Run: Decodable, Identifiable, Equatable {
     let waitsFor: String?
     let pausedAt: String?
     let progress: Progress?
+    let memory: Double?
 
     struct Progress: Decodable, Equatable { let percent: Double?; let text: String }
     /// Wie es um den Lauf steht, der Balken dazu kommt aus `progress.percent`.
     var status: String {
         let time = pausedAt == nil ? since.map { "Läuft seit \($0.age())" } ?? "Läuft" : "Angehalten, Speicher knapp"
-        return progress.map { "\(time) · \($0.text)" } ?? time
+        return [time, progress?.text, (memory ?? 0) > 0 ? memorySize(memory!) : nil].compactMap(\.self).joined(separator: " · ")
     }
 
     var since: Date? { startedAt.flatMap(Date.init(hubTime:)) }
@@ -79,10 +98,11 @@ struct Overview: Decodable {
     struct Queue: Decodable { let running: [Run]; let waiting: [Run] }
     struct Project: Decodable {
         struct Profile: Decodable {
-            struct Process: Decodable { let name: String; let url: String?; let role: String?; let foreign: Bool?; let logFile: String? }
+            struct Process: Decodable { let name: String; let url: String?; let role: String?; let foreign: Bool?; let logFile: String?; let memory: Double? }
             let profile: String
             let state: String
             let since: String?
+            let lastUse: LastUse?
             let processes: [Process]
         }
         let name: String
@@ -108,6 +128,8 @@ struct Overview: Decodable {
                     url: page?.url.flatMap(URL.init(string:)),
                     foreign: profile.processes.contains { $0.foreign == true },
                     since: profile.since.flatMap(Date.init(hubTime:)),
+                    lastUse: profile.lastUse,
+                    memory: profile.processes.reduce(0) { $0 + ($1.memory ?? 0) },
                     logs: profile.processes.compactMap { process in
                         process.logFile.map { Server.Log(name: process.name, file: URL(fileURLWithPath: $0)) }
                     }
@@ -135,13 +157,14 @@ extension Date {
 }
 
 enum ServerOrder: String, CaseIterable {
-    case oldest = "Älteste zuerst", newest = "Neueste zuerst", name = "Name"
+    case unused = "Lange unbenutzt", oldest = "Älteste zuerst", newest = "Neueste zuerst", name = "Name"
 
-    /// Ohne bekannten Start ans Ende, in beiden Richtungen.
+    /// Ohne bekannte Zeit ans Ende, in jeder Richtung.
     func sort(_ servers: [Server]) -> [Server] {
         if self == .name { return servers.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
-        let known = servers.filter { $0.since != nil }.sorted { self == .oldest ? $0.since! < $1.since! : $0.since! > $1.since! }
-        return known + servers.filter { $0.since == nil }
+        let timed = servers.map { (server: $0, time: self == .unused ? $0.lastUse?.date : $0.since) }
+        let known = timed.filter { $0.time != nil }.sorted { self == .newest ? $0.time! > $1.time! : $0.time! < $1.time! }
+        return (known + timed.filter { $0.time == nil }).map(\.server)
     }
 }
 

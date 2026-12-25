@@ -92,11 +92,6 @@ export function isAlive(pid) {
   }
 }
 
-export async function memoryOfGroup(pgid) {
-  const members = await groupMembers(pgid)
-  return members.reduce((sum, member) => sum + member.rss, 0)
-}
-
 /** Alles, was ein Prozess gestartet hat, auch über mehrere Stufen. */
 export async function descendantsOf(pid) {
   const { stdout } = await run('ps', ['-Ao', 'pid=,ppid='], { timeout: 5000 })

@@ -32,6 +32,7 @@ import { listDevices, markAsTest, setDisplay } from './devices/index.js'
 import { assertFree, claim, ownerOf, release } from './devices/claims.js'
 import { selectDevice } from './devices/parse.js'
 import { createCode, loadRemote, setRemote, tailnetAddress, unpair } from './remote.js'
+import { savedLastUse } from './activity.js'
 import { signal as sendTo, stillThere, treeOf } from './freeze.js'
 import { guard } from './queue-guard.js'
 import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
@@ -183,6 +184,13 @@ async function resolveName(registry, given, { register = false, worktrees = true
 
 // ---------------------------------------------------------------- status
 
+/** „≥": Weiter zurück reicht die Beobachtung nicht. */
+function usedText(use) {
+  if (!use) return color.dim('-')
+  const ago = Date.now() - Date.parse(use.at)
+  return use.exact ? (ago < 120_000 ? 'gerade' : `vor ${duration(ago)}`) : `vor ≥ ${duration(ago)}`
+}
+
 async function cmdStatus(positionals, flags) {
   const removed = await pruneWorktrees()
   for (const name of removed) console.log(color.dim(`○ ${name} abgeräumt - der Worktree existiert nicht mehr`))
@@ -203,8 +211,9 @@ async function cmdStatus(positionals, flags) {
   const rows = []
   const details = []
   let running = 0
+  const lastUse = savedLastUse()
   for (const name of names) {
-    const status = await statusOf(registry, name, { withMemory: Boolean(flags.all) })
+    const status = await statusOf(registry, name)
     if (!status) {
       rows.push([color.dim('○'), name, color.dim('-'), color.red('nicht gefunden'), '', ''])
       continue
@@ -228,7 +237,8 @@ async function cmdStatus(positionals, flags) {
         profile.state,
         profile.state === 'gestoppt' ? color.dim(address) : color.blue(address),
         ports,
-        profile.state === 'gestoppt' ? color.dim('-') : since
+        profile.state === 'gestoppt' ? color.dim('-') : since,
+        profile.state === 'gestoppt' ? color.dim('-') : usedText(lastUse(name, profile.profile, profile.startedAt))
       ])
       if (only) {
         if (wt) details.push(color.dim(`  Worktree von ${wt.of} · Branch ${wt.branch ?? '(detached)'} · ${status.project.path}`))
@@ -251,7 +261,7 @@ async function cmdStatus(positionals, flags) {
     }
   }
 
-  console.log(table(rows, { head: ['', 'PROJEKT', 'PROFIL', 'ZUSTAND', 'ADRESSE', 'PORTS', 'SEIT'] }))
+  console.log(table(rows, { head: ['', 'PROJEKT', 'PROFIL', 'ZUSTAND', 'ADRESSE', 'PORTS', 'SEIT', 'BENUTZT'] }))
   if (details.length) {
     console.log(color.dim('\nProzesse'))
     for (const line of details) console.log(line)

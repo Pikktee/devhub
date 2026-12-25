@@ -34,7 +34,7 @@ struct QueueSection: View {
 struct ServerSection: View {
     let work: WorkStore
     @State private var showsStopped = false
-    @AppStorage("serverOrder") private var order = ServerOrder.oldest
+    @AppStorage("serverOrder") private var order = ServerOrder.unused
 
     var body: some View {
         let running = order.sort(work.servers.filter(work.isActive))
@@ -59,7 +59,7 @@ struct ServerSection: View {
         } else if running.isEmpty {
             Notice("Kein Server läuft.")
         }
-        ForEach(running) { ServerRow(server: $0, work: work) }
+        ForEach(running) { ServerRow(server: $0, work: work, order: order) }
         if !stopped.isEmpty {
             Button {
                 showsStopped.toggle()
@@ -75,7 +75,7 @@ struct ServerSection: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             if showsStopped {
-                ForEach(stopped) { ServerRow(server: $0, work: work) }
+                ForEach(stopped) { ServerRow(server: $0, work: work, order: order) }
             }
         }
     }
@@ -84,10 +84,11 @@ struct ServerSection: View {
 private struct ServerRow: View {
     let server: Server
     let work: WorkStore
+    let order: ServerOrder
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        WorkRow(id: server.id, title: server.session ?? server.title, detail: server.session == nil ? detail : "\(detail) · \(server.title)", color: color, help: server.url?.absoluteString ?? "", work: work) {
+        WorkRow(id: server.id, title: server.session ?? server.title, detail: server.session == nil ? detail : "\(detail) · \(server.title)", color: color, help: [server.url?.absoluteString, server.since.map { "Läuft seit \($0.age())" }].compactMap(\.self).joined(separator: "\n"), work: work) {
             if server.isStopped {
                 IconButton("play", "\(server.title) starten") { await work.perform(.up, on: server) }
             } else {
@@ -103,7 +104,13 @@ private struct ServerRow: View {
         }
     }
 
+    /// Nach der Laufzeit sortiert steht sie auch da, sonst die letzte Benutzung.
     private var detail: String {
+        server.memory > 0 ? "\(time) · \(memorySize(server.memory))" : time
+    }
+
+    private var time: String {
+        if server.state == "läuft", order == .unused || order == .name, let used = server.lastUse?.text { return used }
         let text = switch server.state {
         case "läuft": "Läuft"
         case "teilweise": "Läuft teilweise"

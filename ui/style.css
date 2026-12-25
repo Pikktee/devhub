@@ -677,7 +677,7 @@ body::before {
 .zeile {
   display: grid;
   /* Status · Power · Name · Adresse · Zustand · Menü */
-  grid-template-columns: 14px 32px minmax(11rem, 1.3fr) minmax(0, 1.3fr) 8.75rem 2.25rem;
+  grid-template-columns: 14px 32px minmax(11rem, 1.3fr) minmax(0, 1.3fr) 11.5rem 2.25rem;
   align-items: center;
   column-gap: 12px;
   row-gap: 6px;
@@ -742,9 +742,9 @@ body::before {
   display: flex; align-items: baseline; gap: 8px;
   min-width: 0; max-width: 100%;
 }
-/* Titel darf ellipsieren; Ordner behält seine Breite (schrumpft nicht zugunsten leeren Titel-Wachstums). */
+/* Wird es eng, kürzen sich zuerst Ordner und Sitzung: Der Titel sagt, worum es geht. */
 .name a {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   color: var(--text); text-decoration: none; font-weight: 600; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -755,7 +755,7 @@ body::before {
 
 .name .sub {
   color: var(--text-still); font-size: 12px; white-space: nowrap;
-  flex: 0 0 auto;
+  flex: 0 3 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
 }
 .marke-typ {
   font-size: 10.5px; font-weight: 600; letter-spacing: 0.03em;
