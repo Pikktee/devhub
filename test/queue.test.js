@@ -187,6 +187,13 @@ test('hart beendetes devhub gibt den Platz erst frei, wenn der Befehl endet', as
   await until(async () => !(await snapshot()).running.length, 'Platz frei')
 })
 
+test('hold endet, wenn die Anmeldung scheitert, statt den Aufrufer hängen zu lassen', async () => {
+  const child = spawn(process.execPath, [bin, 'queue', 'hold', 'x'], { env: { ...process.env, DEVHUB_STATE_DIR: '/dev/null/x' }, stdio: ['pipe', 'ignore', 'ignore'] })
+  const code = await Promise.race([new Promise((r) => child.on('exit', r)), new Promise((r) => setTimeout(r, 8000, 'hängt'))])
+  child.kill('SIGKILL')
+  assert.equal(code, 1)
+})
+
 test('hold meldet wait und ok und endet mit der Pipe, auch beim Warten', async () => {
   const a = devhub('queue', 'hold', 'eins')
   await until(() => a.out.includes('ok\n'), 'eins hat den Platz')

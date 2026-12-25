@@ -937,6 +937,10 @@ async function holdSlot(label) {
     label,
     signal: abort.signal,
     onWait: (state) => console.log(`wait ${waitText(state)}`)
+  }).catch((err) => {
+    // Die offene Eingabe hielte den Prozess am Leben, und der Aufrufer wartete ewig auf „ok"
+    process.stdin.destroy()
+    throw err
   })
   if (abort.signal.aborted) return finish()
   console.log('ok')
