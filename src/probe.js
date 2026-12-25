@@ -1,4 +1,6 @@
+import { realpathSync } from 'node:fs'
 import net from 'node:net'
+import { sep } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
@@ -131,4 +133,34 @@ export async function ownsGroup({ pgid, pid, started, port }) {
   }
   if (!port) return false
   return (await listeningPortsOfGroup(leader)).includes(port)
+}
+
+/** So lange nach dem Start darf ein Server sich ablösen und zählt noch als der eigene. */
+const DETACH_MS = 120_000
+
+/**
+ * Manche Server starten sich selbst als eigene Gruppe neu und beenden den Prozess, den devhub kennt.
+ * Als eigener gilt so einer nur, wenn alles passt: zugewiesener Port, Ordner des Projekts, eigene Gruppe
+ * ohne Elternprozess und kurz nach unserem Start entstanden.
+ */
+export async function detachedServer({ port, cwd, started, pgid }) {
+  // Ältere Einträge stehen in Ortszeit, siehe `ownsGroup`.
+  const begun = [Date.parse(`${started} UTC`), Date.parse(started)]
+  if (!port || !cwd || Number.isNaN(begun[0])) return null
+  const pid = (await listenerOn(port))?.pid
+  if (!pid || pid === pgid) return null
+  try {
+    const { stdout } = await run('ps', ['-o', 'ppid=,pgid=', '-p', String(pid)], { timeout: 5000 })
+    const [parent, group] = stdout.trim().split(/\s+/).map(Number)
+    if (parent !== 1 || group !== pid) return null
+    const since = await startTimeOf(pid)
+    const born = Date.parse(`${since} UTC`)
+    if (!begun.some((at) => born >= at && born - at <= DETACH_MS)) return null
+    const dir = (await lsof(['-a', '-p', String(pid), '-d', 'cwd', '-Fn'])).match(/^n(.+)$/m)?.[1]
+    const home = realpathSync(cwd)
+    const place = dir && realpathSync(dir)
+    return place === home || place?.startsWith(home + sep) ? { pid, pgid: pid, started: since } : null
+  } catch {
+    return null
+  }
 }

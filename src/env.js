@@ -57,9 +57,16 @@ export function substituteAll(input, vars) {
   return out
 }
 
+/** Daran erkennen Werkzeuge, dass ein Coding-Agent sie startet. Astro löst sich dann selbst ab und entkommt der Prozessgruppe. */
+const AGENT_MARKS = new Set([
+  'CLAUDECODE', 'AI_AGENT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CODEX_THREAD_ID', 'GEMINI_CLI', 'CURSOR_AGENT', 'CURSOR_TRACE_ID', 'ANTIGRAVITY_AGENT', 'ANTIGRAVITY_PROJECT_ID', 'OPENCODE'
+])
+
 export function childEnv(extra = {}) {
   // Der Platz gehört dem schweren Lauf, nicht dem Server, den er nebenbei startet.
-  const { HEAVY_SLOT_HELD: _held, ...env } = process.env
+  const { HEAVY_SLOT_HELD: _held, ...inherited } = process.env
+  const env = Object.fromEntries(Object.entries(inherited).filter(([key]) => !AGENT_MARKS.has(key)))
   return {
     ...env,
     PATH: childPath(),

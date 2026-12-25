@@ -8,6 +8,7 @@ import { controlHandler, CONTROL_PORT, testRunFile } from '../devices/control.js
 import { deviceById, keepRemote, tailnetAddress } from '../remote.js'
 import { keepViews } from '../views.js'
 import { trimLogs } from '../logs.js'
+import { reclaimDetached } from '../supervisor.js'
 import { timestamp } from '../util/fmt.js'
 
 const UI_DIR = join(repoRoot, 'ui')
@@ -141,6 +142,7 @@ export function startHub({ port }) {
       server.once('close', keepViews({ overview: sharedOverview, address: tailnetAddress, own }))
       // Eine zweite Instanz zum Entwickeln meldete sonst alles doppelt.
       monitor.start(instance === 'default' ? createAlerts() : undefined)
+      reclaimDetached().catch((err) => console.error(`${timestamp()} devhub  Abgelöste Server nicht geprüft: ${err.message}`))
       server.once('close', monitor.stop)
       const trim = () => trimLogs().forEach(({ file, before }) => console.log(`${timestamp()} devhub  Log gekürzt: ${basename(file)} war ${Math.round(before / 1e6)} MB groß`))
       if (instance === 'default') {

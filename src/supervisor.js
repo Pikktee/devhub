@@ -9,7 +9,7 @@ import { hostFor, portFor, urlFor, urlForRole, worktreePortFor } from './ports.j
 import { listWorktrees } from './git.js'
 import { copyWorktreeData, missingPreparation } from './worktree.js'
 import { bindHostFor, networkHostFor } from './net.js'
-import { isAlive, listenerOn, listeningPortsOfGroup, ownsGroup, probePort, startTimeOf } from './probe.js'
+import { detachedServer, isAlive, listenerOn, listeningPortsOfGroup, ownsGroup, probePort, startTimeOf } from './probe.js'
 import { tailLog } from './logs.js'
 import { logLine, openLog, startProcess, stopGroup } from './runners/process.js'
 import { composeDown, composeServices, composeUp, dockerAvailable } from './runners/compose.js'
@@ -194,6 +194,11 @@ async function upUnlocked(name, { profile = 'default', registry = registryStore.
           kept.push({ ...spec, ...previous })
           continue
         }
+        const own = previous && (await detachedServer(previous))
+        if (own) {
+          kept.push({ ...spec, ...previous, ...own })
+          continue
+        }
         const listener = await listenerOn(spec.port)
         throw new Error(
           `Port ${spec.port} (${name}/${spec.name}) ist belegt von ${listener?.command ?? 'unbekannt'}` +
@@ -257,8 +262,13 @@ async function upUnlocked(name, { profile = 'default', registry = registryStore.
     const timeoutMs = registry.settings.readyTimeoutMs ?? 60000
     const result = await waitReady({ port: proc.port, pid: proc.pid, timeoutMs })
     const fd = openLog(proc.logFile)
+    const own = await detachedServer(proc)
+    if (own) {
+      logLine(fd, `hat sich selbst abgelöst - PID ${own.pid} übernommen`)
+      Object.assign(proc, own)
+    }
 
-    if (result.ready) {
+    if (result.ready || own) {
       logLine(fd, `✓ lauscht auf ${proc.port} - wie zugewiesen`)
       logLine(fd, `erreichbar unter ${proc.url}`)
       proc.ready = true
@@ -341,6 +351,12 @@ async function downUnlocked(name, { profile = 'default', registry = registryStor
   // Nachsehen statt glauben: hält noch etwas den Port?
   for (const proc of recorded?.processes ?? []) {
     if (await probePort(proc.port)) {
+      const own = await detachedServer(proc)
+      if (own) {
+        await stopGroup(own.pgid)
+        if (!stopped.includes(proc.name)) stopped.push(proc.name)
+        if (!(await probePort(proc.port))) continue
+      }
       const listener = await listenerOn(proc.port)
       remaining.push(`${proc.port} ist weiterhin belegt von ${listener?.command ?? 'unbekannt'} (PID ${listener?.pid ?? '?'})`)
     }
@@ -349,6 +365,22 @@ async function downUnlocked(name, { profile = 'default', registry = registryStor
   if (unclear.length) stateStore.put(name, profile, { ...recorded, processes: unclear })
   else stateStore.drop(name, profile)
   return { ok: remaining.length === 0, project: name, profile, stopped, warnings: remaining, known: Boolean(recorded), path: project?.path }
+}
+
+/** Beim Start des Hubs: Server wiederfinden, die sich vor dieser Erkennung abgelöst haben. */
+export async function reclaimDetached() {
+  for (const { project, profile } of Object.values(stateStore.load().instances)) {
+    await instanceLock(project, profile, async () => {
+      const recorded = stateStore.get(project, profile)
+      let found = false
+      for (const proc of recorded?.processes ?? []) {
+        if (proc.runner === 'compose' || isAlive(proc.pid)) continue
+        const own = await detachedServer(proc)
+        if (own) found = Boolean(Object.assign(proc, own))
+      }
+      if (found) stateStore.put(project, profile, recorded)
+    })
+  }
 }
 
 export function restart(name, options = {}) {

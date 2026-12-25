@@ -15,12 +15,12 @@ const registryStore = await import('../src/registry.js')
 const stateStore = await import('../src/state.js')
 const { listProjects } = await import('../src/discovery.js')
 const { createHub } = await import('../src/server/index.js')
-const { ownsGroup, startTimeOf } = await import('../src/probe.js')
+const { detachedServer, ownsGroup, startTimeOf } = await import('../src/probe.js')
 const { openLocalPath } = await import('../src/open.js')
 const { startProcess, stopGroup } = await import('../src/runners/process.js')
 const { readTail, tailLog, trimLogs } = await import('../src/logs.js')
 const { deliver } = await import('../src/alerts.js')
-const { down, up } = await import('../src/supervisor.js')
+const { down, reclaimDetached, up } = await import('../src/supervisor.js')
 const { isAlive } = await import('../src/probe.js')
 
 const project = (name, files) => {
@@ -134,4 +134,66 @@ setInterval(() => {}, 1000)`
   assert.notEqual(second, first)
   assert.equal(isAlive(first), false)
   await stopGroup(second)
+})
+
+test('ein Server, der sich selbst ablöst, bleibt der eigene und lässt sich stoppen', async (t) => {
+  const path = project('abloeser', {
+    'server.mjs': `import http from 'node:http'
+import net from 'node:net'
+import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const port = Number(process.argv[2])
+if (process.argv[3]) http.createServer((q, r) => r.end('ok')).listen(port, '127.0.0.1')
+else {
+  writeFileSync('umgebung', String(process.env.CLAUDECODE))
+  spawn(process.execPath, ['server.mjs', String(port), 'kind'], { detached: true, stdio: 'ignore' }).unref()
+  const look = () => net.connect(port, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => setTimeout(look, 50))
+  look()
+}`
+  })
+  writeFileSync(join(path, 'devhub.json'), JSON.stringify({ profiles: { default: [{ name: 'web', role: 'frontend', cmd: [process.execPath, 'server.mjs', '{port}'] }] } }))
+  const registry = registryStore.load()
+  registry.settings.roots = [roots]
+  registry.projects.abloeser = { path, slot: 92 }
+  registryStore.save(registry)
+  const before = process.env.CLAUDECODE
+  process.env.CLAUDECODE = '1'
+  t.after(async () => {
+    if (before === undefined) delete process.env.CLAUDECODE
+    else process.env.CLAUDECODE = before
+    await down('abloeser')
+  })
+  const entry = () => stateStore.get('abloeser', 'default').processes[0]
+
+  const first = await up('abloeser')
+  assert.equal(first.ok, true)
+  assert.equal(readFileSync(join(path, 'umgebung'), 'utf8'), 'undefined')
+  const { pid, port, started } = entry()
+  assert.equal(isAlive(pid), true)
+
+  // So sehen Vermerke aus, die vor dieser Erkennung entstanden sind.
+  const old = { ...entry(), pid: 999_999, pgid: 999_999 }
+  const forget = (more) => stateStore.put('abloeser', 'default', { ...stateStore.get('abloeser', 'default'), processes: [{ ...old, ...more }] })
+  forget()
+  assert.deepEqual((await up('abloeser')).kept, ['web'])
+  assert.equal(entry().pid, pid)
+  forget()
+  await reclaimDetached()
+  assert.equal(entry().pid, pid)
+
+  forget({ started: await startTimeOf(pid, { TZ: null }) }) // ältere Einträge in Ortszeit
+  await reclaimDetached()
+  assert.equal(entry().pid, pid)
+
+  // Anderer Ordner oder andere Startzeit: nicht unserer.
+  assert.equal(await detachedServer({ ...old, cwd: tmpdir() + '/..' + '/..' + '/usr' }), null)
+  assert.equal(await detachedServer({ ...old, started: 'Mon Jan  1 00:00:00 2024' }), null)
+  forget({ started: 'Mon Jan  1 00:00:00 2024' })
+  assert.equal((await down('abloeser')).ok, false)
+  assert.equal(isAlive(pid), true)
+
+  stateStore.put('abloeser', 'default', { project: 'abloeser', profile: 'default', processes: [{ ...old, port, started }] })
+  const stopped = await down('abloeser')
+  assert.deepEqual([stopped.ok, stopped.stopped], [true, ['web']])
+  assert.equal(isAlive(pid), false)
 })

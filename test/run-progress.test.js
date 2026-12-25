@@ -83,7 +83,7 @@ test('ein echter Lauf: liest mit, merkt sich nur Gelungenes', async () => {
 
 test('wer nur einen Platz hält, wird ebenso gemessen', async () => {
   const child = spawn(process.execPath, [cli, 'queue', 'hold', 'Gradle'], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] })
-  child.stdout.on('data', (d) => String(d).includes('ok') && child.stdin.end())
+  child.stdout.on('data', (d) => String(d).includes('ok') && setTimeout(() => child.stdin.end(), 30))
   assert.equal(await new Promise((r) => child.once('exit', r)), 0)
   assert.ok(existsSync(durationsFile))
   assert.ok(expectedMs({ cwd: process.cwd(), label: 'Gradle' }) > 0)
