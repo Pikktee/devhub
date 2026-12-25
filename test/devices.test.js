@@ -151,3 +151,27 @@ test('die Schnittstelle meldet eine fremde Belegung als 409 und ein fremdes GerÃ
   assert.deepEqual(android.devices.map((d) => d.platform), ['android', 'android'])
   assert.equal((await post('GIBTSNICHT/release', {})).status, 404)
 })
+
+test('die Fernbedienung sagt, wer das GerÃ¤t belegt und bis wann, ohne den Pfad', async (t) => {
+  const { createCode, createRemote } = await import('../src/remote.js')
+  const server = createRemote({ overview: async () => ({}), forgetOverview() {} })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => new Promise((r) => server.close(r)))
+  const post = async (path, body, token) => {
+    const answer = await fetch(`http://127.0.0.1:${server.address().port}/remote/${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+      body: JSON.stringify(body)
+    })
+    return { status: answer.status, ...(await answer.json()) }
+  }
+  const { token } = await post('pair', { code: await createCode(), name: 'Handy' })
+  await claim({ id: 'TEST1', name: 'x' }, { owner: '/Volumes/geheim/wetter' })
+  const refused = await post('devices/TEST1/screenshot', {}, token)
+  await release({ id: 'TEST1', name: 'x' }, { owner: '/Volumes/geheim/wetter' })
+  assert.equal(refused.status, 409)
+  assert.equal(refused.claim.by, 'wetter')
+  assert.ok(refused.claim.until > Date.now())
+  assert.match(refused.name, /TEST1/)
+  assert.doesNotMatch(JSON.stringify(refused), /geheim/)
+})

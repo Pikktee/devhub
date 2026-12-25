@@ -3,7 +3,7 @@ import http from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { configDir } from './paths.js'
-import { listDevices, screenshot, setDisplay } from './devices/index.js'
+import { described, listDevices, screenshot, setDisplay } from './devices/index.js'
 import { freeSlot, moveBefore, moveToFront } from './queue.js'
 import { activeClaims } from './devices/claims.js'
 import { describeProject } from './discovery.js'
@@ -152,10 +152,13 @@ export function remoteView({ projects, queue }) {
   }
 }
 
+const remoteClaim = (claim) =>
+  claim && { until: claim.until, note: claim.note || null, by: claim.sessionTitle || claim.owner.split('/').at(-1) }
+
 const remoteDevice = ({ id, name, model, os, platform, state, panel, test, problem, claim, screenshot }) => ({
   id, name, model, os, platform, state, panel, test, problem,
   screenshot: Boolean(screenshot) && state !== 'nicht erreichbar',
-  claim: claim && { until: claim.until, note: claim.note || null, by: claim.sessionTitle || claim.owner.split('/').at(-1) }
+  claim: remoteClaim(claim)
 })
 
 const APPLE_FRESH_MS = 20_000
@@ -180,14 +183,15 @@ async function deviceById(id) {
   return found
 }
 
-/** Belegt heißt: erst fragen. Die Meldung nennt, wofür, nicht den Pfad. */
+/** Belegt heißt: erst fragen. Die Antwort nennt, wer es benutzt und bis wann, nicht den Pfad. */
 async function unlessClaimed(device, act) {
   try {
     return await act()
   } catch (err) {
-    if (err.status !== 409) throw err
-    const claim = activeClaims()[device.id]
-    throw fail(409, `${device.name} ist gerade belegt${claim?.note ? `: ${claim.note}` : ''}.`)
+    if (err.status !== 409) throw Object.assign(err, { details: { name: device.name } })
+    const claim = remoteClaim(described(activeClaims()[device.id]))
+    const message = `${device.name} ist belegt${claim ? ` von ${claim.by}${claim.note ? ` (${claim.note})` : ''}` : ''}.`
+    throw Object.assign(fail(409, message), { details: { name: device.name, claim } })
   }
 }
 
@@ -322,7 +326,7 @@ export function createRemote({ overview, forgetOverview }) {
     } catch (err) {
       status = err.status ?? 500
       if (!err.status) console.error(`${timestamp()} devhub  Fernbedienung ${req.url}: ${err.message}`)
-      payload = { error: publicText(err.message) }
+      payload = { error: publicText(err.message), ...err.details }
     }
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     res.end(JSON.stringify(payload))

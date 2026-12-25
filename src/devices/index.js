@@ -127,7 +127,8 @@ async function appleDevices(test) {
   )
 }
 
-const described = (claim) =>
+/** Dazu der Name der Sitzung, die das Gerät belegt. */
+export const described = (claim) =>
   claim ? { ...claim, sessionTitle: placeOf({ cwd: claim.owner, session: claim.session }).sessionTitle } : null
 
 /** Alle Geräte mit Zustand und Belegung. `apple: false` spart die Sekunden, die devicectl braucht. */
