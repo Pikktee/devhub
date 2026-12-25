@@ -1378,7 +1378,7 @@ function rendereWarteschlange() {
     }</span>
     <span class="name"><span class="name-text"><span title="${h(t.label)}">${h(t.sessionTitle ?? laufName(t))}</span>${t.sessionTitle ? `<span class="sub" title="${h(t.label)}">${h(laufName(t))}</span>` : ''}</span></span>
     <span class="adr aus" title="${h(t.cwd)}">${h(t.cwd.split('/').slice(-2).join('/'))}</span>
-    <span class="meta">${t.startedAt ? `läuft ${dauer(t.startedAt)}` : `${t.waitsFor === 'memory' ? 'wartet auf Arbeitsspeicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
+    <span class="meta">${t.startedAt ? (t.pausedAt ? `angehalten, Speicher knapp ${dauer(t.pausedAt)}` : `läuft ${dauer(t.startedAt)}`) : `${t.waitsFor === 'memory' ? 'wartet auf Arbeitsspeicher' : 'wartet'} ${dauer(t.queuedAt)}`}</span>
     <span class="aktionen">${
       t.startedAt ? aktionenMenu([menuKnopf('Platz freigeben', { aktion: 'platz-frei', projekt: t.id })]) : ''
     }</span>

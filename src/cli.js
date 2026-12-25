@@ -32,6 +32,7 @@ import { listDevices, markAsTest, setDisplay } from './devices/index.js'
 import { assertFree, claim, ownerOf, release } from './devices/claims.js'
 import { selectDevice } from './devices/parse.js'
 import { createCode, loadRemote, setRemote, tailnetAddress, unpair } from './remote.js'
+import { guard } from './queue-guard.js'
 import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
 import { deliver } from './alerts.js'
 import { tailLog } from './logs.js'
@@ -501,7 +502,9 @@ async function cmdForget(positionals, flags) {
 async function cmdSync(positionals, flags) {
   const registry = registryStore.load()
   const dryRun = Boolean(flags.dryRun)
-  const results = syncAll(registry, { dryRun, only: flags.project ?? positionals[0] })
+  const only = flags.project ?? positionals[0]
+  // `--global` allein meint nur die Regeln für alle Projekte. Die Projekte selbst bekämen sonst ungefragt Dateien.
+  const results = flags.global && !only ? [] : syncAll(registry, { dryRun, only })
 
   for (const result of results) {
     const changed = result.changes.filter((c) => c.changed)
@@ -880,6 +883,8 @@ async function stopTree(pid, signal) {
     }
   }
   send(signal)
+  // Ein angehaltener Prozess nimmt das Signal erst an, wenn er weiterläuft.
+  send('SIGCONT')
   const deadline = Date.now() + 10_000
   while (all.some(isAlive)) {
     if (Date.now() > deadline) return send('SIGKILL')
@@ -921,7 +926,7 @@ async function cmdQueue([action, ...rest], flags) {
   ]
   console.log(
     table([
-      ...running.map((t) => row(t, color.green('●'), 'läuft', t.startedAt)),
+      ...running.map((t) => (t.pausedAt ? row(t, color.yellow('‖'), 'angehalten (Speicher)', t.pausedAt) : row(t, color.green('●'), 'läuft', t.startedAt))),
       ...waiting.map((t, i) => row(t, color.dim(String(i + 1)), t.waitsFor === 'memory' ? 'wartet auf Speicher' : 'wartet', t.queuedAt))
     ])
   )
@@ -1000,6 +1005,7 @@ async function cmdRun(_positionals, flags, command) {
   if (!command?.length) throw new Error('devhub run [--name Text] [--allein] -- <befehl>')
   const abort = new AbortController()
   let child
+  let unguard
   let stopping = null
   for (const signal of Object.keys(SIGNALS)) {
     process.on(signal, () => {
@@ -1018,6 +1024,7 @@ async function cmdRun(_positionals, flags, command) {
       slot = await acquire({
         label: typeof flags.name === 'string' ? flags.name : command.join(' ').slice(0, 80),
         alone: Boolean(flags.alone),
+        pausable: true,
         signal: abort.signal,
         onWait: (state) => {
           console.error(`devhub: ${waitText(state)}`)
@@ -1041,11 +1048,16 @@ async function cmdRun(_positionals, flags, command) {
         console.error(`devhub: ${command[0]} ${err.code === 'ENOENT' ? 'nicht gefunden' : 'ist nicht ausführbar'}`)
         resolve(err.code === 'ENOENT' ? 127 : 126)
       })
-      child.once('spawn', () => slot?.attach(child.pid).catch(() => {}))
+      child.once('spawn', () => {
+        if (!slot) return
+        slot.attach(child.pid).catch(() => {})
+        unguard = guard({ id: slot.id, pid: child.pid, say: (text) => console.error(`devhub: ${text}`) })
+      })
       child.once('exit', (code, signal) => resolve(code ?? 128 + (constants.signals[signal] ?? 9)))
     })
     await stopping
   } finally {
+    await unguard?.()
     slot?.release()
   }
 }
@@ -1095,7 +1107,8 @@ const HELP = `devhub - die Dev-Server gehören dem Hub, nicht der Sitzung
   devhub adopt <projekt> [--slot N]    Slot vergeben (auch --profil smoke, --titel Name)
   devhub forget <projekt@worktree>     Worktree-Platz freigeben (z. B. journey@einladungen, im Worktree: .)
   devhub forget <projekt>              aus der Registry nehmen (Slot bleibt gesperrt; lokale Hub-Dateien werden entfernt, --dateien-behalten lässt sie, --deps-loeschen räumt node_modules/.next auf)
-  devhub sync [--projekt x] [--global] lokale Agent-Dateien schreiben (--probelauf zeigt nur)
+  devhub sync [--projekt x]            lokale Agent-Dateien schreiben (--probelauf zeigt nur)
+  devhub sync --global                 nur die Regeln für alle Projekte schreiben
                                        --global trägt den Claude-Code-Mod ein; --ohne-mod --hook nimmt stattdessen den Bash-Hook
   devhub agents [projekt]              Regeln, Skills und Memory des Projekts
   devhub link [projekt] [--alle]       AGENTS.md und CLAUDE.md verknüpfen (ohne Argument: Bericht)

@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d0d0e">
+<title>iPhone bedienen</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overscroll-behavior:none}
+body{background:#0d0d0e;color:#ededee;font:16px/1.45 system-ui,sans-serif;display:grid;grid-template-rows:minmax(0,1fr) auto;height:100dvh;padding-top:env(safe-area-inset-top)}
+main{min-height:0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;padding:8px}
+canvas{max-width:100%;max-height:100%;border-radius:18px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;background:#17171a}
+canvas[hidden],[hidden]{display:none!important}
+#lage{max-width:32ch;text-align:center;display:grid;gap:16px;justify-items:center}
+#lage p{margin:0;color:#a9a9ad;text-wrap:balance}
+nav,form{display:flex;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));border-top:1px solid #26262a}
+nav>*{flex:1}
+button,a,input{min-height:48px;border-radius:10px;border:1px solid #303035;background:#1a1a1d;color:inherit;font:inherit;padding:0 14px;display:grid;place-items:center;text-decoration:none}
+button:active,a:active{background:#26262a}
+:focus-visible{outline:2px solid #a8d65c;outline-offset:2px}
+input{flex:1;min-width:0;display:block}
+.finger{position:fixed;width:44px;height:44px;margin:-22px;border-radius:50%;background:#fff4;border:1px solid #fff8;pointer-events:none;transition:opacity .4s}
+</style>
+<main>
+  <canvas hidden aria-label="Bildschirm des iPhones"></canvas>
+  <div id="lage" role="status"><p>Einen Moment …</p><button hidden></button></div>
+</main>
+<nav><a id="zurueck" href="/">Zurück</a><button id="home">Home</button><button id="tippen">Text</button><button id="ende">Beenden</button></nav>
+<form hidden><input name="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Text fürs iPhone" placeholder="Text fürs iPhone" enterkeyhint="send"><button>Senden</button></form>
+<script>
+const $ = (s) => document.querySelector(s)
+const base = `/${location.pathname.split('/')[1]}/`
+const canvas = $('canvas'), pen = canvas.getContext('2d'), lage = $('#lage'), knopf = $('#lage button'), form = $('form')
+let running = false
+
+async function send(what, body = {}) {
+  const res = await fetch(base + what, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const answer = await res.json()
+  if (!res.ok) throw Object.assign(new Error(answer.error), answer)
+}
+function say(text, label, run) {
+  running = false
+  canvas.hidden = true
+  lage.hidden = false
+  $('#lage p').textContent = text
+  knopf.hidden = !label
+  knopf.textContent = label ?? ''
+  knopf.onclick = run ?? null
+}
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function start(force = false) {
+  say('Das iPhone wird verbunden, das dauert etwa 15 Sekunden …')
+  try {
+    await send('start', { force })
+    for (;;) {
+      const { state, problem, name } = await (await fetch(base + 'stand')).json()
+      document.title = `${name} bedienen`
+      if (state === 'an') return watch()
+      if (state === 'aus') return say(problem ?? 'Das hat nicht geklappt.', 'Noch einmal', () => start())
+      await pause(700)
+    }
+  } catch (err) {
+    say(err.message ?? 'Der Mac antwortet nicht.', err.claimed ? 'Trotzdem bedienen' : 'Noch einmal', () => start(Boolean(err.claimed)))
+  }
+}
+
+async function watch() {
+  running = true
+  let after = -1, misses = 0
+  while (running) {
+    // Im Hintergrund nichts laden; nach anderthalb Minuten beendet der Mac die Verbindung von selbst.
+    if (document.hidden) { await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true })); continue }
+    try {
+      const res = await fetch(`${base}bild?nach=${after}`)
+      if (!running) return // Beendet, während das Bild unterwegs war
+      if (res.status === 409) return start()
+      if (res.status === 200) {
+        after = Number(res.headers.get('x-nummer'))
+        const image = await createImageBitmap(await res.blob())
+        if (canvas.width !== image.width || canvas.height !== image.height) Object.assign(canvas, { width: image.width, height: image.height })
+        pen.drawImage(image, 0, 0)
+        image.close()
+        if (running) { lage.hidden = true; canvas.hidden = false }
+      }
+      misses = 0
+    } catch {
+      if (++misses > 5) return say('Die Verbindung zum Mac ist weg.', 'Neu verbinden', () => start())
+      await pause(500 * misses)
+    }
+  }
+}
+
+let trail = null
+const place = (e) => {
+  const box = canvas.getBoundingClientRect()
+  return [Math.round(e.timeStamp - trail.start), +((e.clientX - box.left) / box.width).toFixed(4), +((e.clientY - box.top) / box.height).toFixed(4)]
+}
+const dot = (e) => Object.assign(trail.dot.style, { left: `${e.clientX}px`, top: `${e.clientY}px` })
+canvas.addEventListener('pointerdown', (e) => {
+  if (trail) return
+  canvas.setPointerCapture(e.pointerId)
+  trail = { id: e.pointerId, start: e.timeStamp, points: [], dot: document.body.appendChild(Object.assign(document.createElement('div'), { className: 'finger' })) }
+  trail.points.push(place(e))
+  dot(e)
+})
+canvas.addEventListener('pointermove', (e) => {
+  if (trail?.id !== e.pointerId) return
+  dot(e)
+  const point = place(e), last = trail.points.at(-1)
+  if (point[0] - last[0] >= 25 && trail.points.length < 280) trail.points.push(point)
+})
+const lift = (e) => {
+  if (trail?.id !== e.pointerId) return
+  const { points, dot: mark } = trail
+  if (e.type === 'pointerup') { points.push(place(e)); send('finger', { points }).catch(() => {}) }
+  mark.style.opacity = 0
+  setTimeout(() => mark.remove(), 450)
+  trail = null
+}
+canvas.addEventListener('pointerup', lift)
+canvas.addEventListener('pointercancel', lift)
+canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+
+$('#home').onclick = () => send('home').catch(() => {})
+$('#ende').onclick = async () => { say('Beendet. Das iPhone ist wieder frei.', 'Wieder verbinden', () => start()); await send('ende').catch(() => {}) }
+$('#tippen').onclick = () => { form.hidden = !form.hidden; if (!form.hidden) form.text.focus() }
+form.onsubmit = async (e) => {
+  e.preventDefault()
+  const text = form.text.value
+  if (!text) return
+  form.text.value = ''
+  await send('text', { text }).catch(() => (form.text.value = text))
+}
+fetch(base + 'zurueck').then((r) => r.json()).then(({ app }) => app && ($('#zurueck').href = `${app}/geraete`)).catch(() => {})
+start()
+</script>

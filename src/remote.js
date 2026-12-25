@@ -2,6 +2,8 @@ import { randomBytes, randomInt } from 'node:crypto'
 import http from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
 import { described, listDevices, screenshot, setDisplay } from './devices/index.js'
+import { CONTROL_OWNER, CONTROL_PORT, testRunFile } from './devices/control.js'
+import { phoneUrlOf } from './phone-url.js'
 import { freeSlot, moveBefore, moveToFront } from './queue.js'
 import { activeClaims } from './devices/claims.js'
 import { describeProject } from './discovery.js'
@@ -121,7 +123,8 @@ export function remoteView({ projects, queue }) {
     folder: t.cwd.split('/').slice(-2).join('/'),
     queuedAt: t.queuedAt,
     startedAt: t.startedAt,
-    waitsFor: t.waitsFor ?? null
+    waitsFor: t.waitsFor ?? null,
+    pausedAt: t.pausedAt ?? null
   })
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
@@ -146,9 +149,11 @@ export function remoteView({ projects, queue }) {
 const remoteClaim = (claim) =>
   claim && { until: claim.until, note: claim.note || null, by: claim.sessionTitle || claim.owner.split('/').at(-1) }
 
-const remoteDevice = ({ id, name, model, os, platform, state, panel, test, problem, claim, screenshot }) => ({
+const remoteDevice = ({ id, udid, name, model, os, platform, state, panel, test, problem, claim, screenshot }) => ({
   id, name, model, os, platform, state, panel, test, problem,
   screenshot: Boolean(screenshot) && state !== 'nicht erreichbar',
+  // Gesperrt geht auch: Ohne Code entsperrt die Hilfs-App selbst.
+  control: Boolean(udid && state !== 'nicht erreichbar' && testRunFile() && phoneUrlOf(CONTROL_PORT)),
   claim: remoteClaim(claim)
 })
 
@@ -168,8 +173,8 @@ function appleDevices() {
   return { devices: known ? apple.devices : [], asking: !known }
 }
 
-async function deviceById(id) {
-  const found = apple.devices.find((d) => d.id === id) ?? (await listDevices({ apple: false })).find((d) => d.id === id)
+export async function deviceById(id) {
+  const found = apple.devices.find((d) => d.id === id) ?? (await listDevices()).find((d) => d.id === id)
   if (!found) throw fail(404, 'Das Gerät ist nicht mehr da.')
   return found
 }
@@ -229,7 +234,6 @@ async function operate(action, name, profile, waitMs = 5000) {
   return Promise.race([running, late]).finally(() => clearTimeout(timer))
 }
 
-const OWNER = 'devhub-Fernbedienung'
 const profileOf = (body) => (typeof body.profile === 'string' ? body.profile : 'default')
 
 /** Alles, was von außen geht. Was hier fehlt, gibt es nicht. */
@@ -248,7 +252,7 @@ const actions = [
     /^\/remote\/devices\/([^/]+)\/screenshot$/,
     async ([id], body) => {
       const device = await deviceById(id)
-      const image = await unlessClaimed(device, () => screenshot(device, { owner: OWNER, force: body.force === true }))
+      const image = await unlessClaimed(device, () => screenshot(device, { owner: CONTROL_OWNER, force: body.force === true }))
       return { name: device.name, jpeg: image.toString('base64') }
     }
   ],
@@ -263,7 +267,7 @@ const actions = [
     /^\/remote\/devices\/([^/]+)\/display$/,
     async ([id], body) => {
       const device = await deviceById(id)
-      await unlessClaimed(device, () => setDisplay(device, body.display === 'on' ? 'on' : 'off', { owner: OWNER, force: body.force === true }))
+      await unlessClaimed(device, () => setDisplay(device, body.display === 'on' ? 'on' : 'off', { owner: CONTROL_OWNER, force: body.force === true }))
     }
   ]
 ]

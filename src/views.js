@@ -161,6 +161,7 @@ function answer(view, req, res) {
     res.writeHead(302, { location: `${app}/ansehen?${new URLSearchParams({ port: String(view.port), pfad: url.pathname + url.search })}`, 'cache-control': 'no-store' })
     return res.end()
   }
+  if (view.handle) return view.handle(req, res, url, view.origin)
   const { target } = view
   const upstream = http.request({ host: 'localhost', port: target.port, method: req.method, path: url.pathname + url.search, headers: requestHeaders(req, view) }, (from) => {
     res.writeHead(from.statusCode, responseHeaders(from, view))
@@ -175,7 +176,7 @@ function answer(view, req, res) {
 /** WebSockets (Hot Reload). Der Browser prüft hier keine Herkunft, deshalb geschieht es an dieser Stelle. */
 function upgrade(view, req, socket, head) {
   socket.on('error', () => socket.destroy())
-  if (!allowed(req) || req.headers.origin !== view.origin) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+  if (view.handle || !allowed(req) || req.headers.origin !== view.origin) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
   const headers = { ...requestHeaders(req, view), connection: 'Upgrade', upgrade: req.headers.upgrade }
   const upstream = http.request({ host: 'localhost', port: view.target.port, path: req.url, headers })
   upstream.on('error', () => socket.destroy())
@@ -193,9 +194,9 @@ function upgrade(view, req, socket, head) {
   upstream.end()
 }
 
-/** `target`: { port, host, origin } des Dev-Servers, `origin`: die Adresse fürs Handy. */
+/** `target`: { port, host, origin } des Dev-Servers, `origin`: die Adresse fürs Handy. `handle`: devhub antwortet selbst. */
 export function createView({ port, origin, target, key, cert }) {
-  const view = { port, origin, target }
+  const view = { port, origin, target, handle: target.handle }
   const server = http2.createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => answer(view, req, res))
   server.on('upgrade', (req, socket, head) => upgrade(view, req, socket, head))
   server.on('sessionError', () => {})
@@ -240,7 +241,8 @@ export const wantedViews = (projects) =>
 const CERT_MS = 12 * 3_600_000
 const RETRY_MS = 5 * 60_000
 
-export function keepViews({ overview, address, certificate = tailscaleCertificate, everyMs = 10_000 }) {
+/** `own`: Seiten, die devhub selbst liefert, als [{ port, host, handle }]. */
+export function keepViews({ overview, address, own = () => [], certificate = tailscaleCertificate, everyMs = 10_000 }) {
   let tls = null
   let askAgain = 0
   let busy = false
@@ -268,7 +270,7 @@ export function keepViews({ overview, address, certificate = tailscaleCertificat
       }
     }
     if (!tls) return
-    const wanted = new Map(wantedViews((await overview()).projects).map((t) => [t.port, t]))
+    const wanted = new Map([...wantedViews((await overview()).projects), ...own()].map((t) => [t.port, t]))
     if (stopped) return
     for (const [port, view] of open) if (view.ip !== ip || wanted.get(port)?.host !== view.target.host) close(port)
     for (const [port, target] of wanted) {

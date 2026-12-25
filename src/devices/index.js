@@ -113,6 +113,7 @@ async function appleDevices(test) {
       const locked = await askLocked(entry.identifier, entry.connectionProperties?.tunnelState === 'unavailable')
       return {
         id: entry.identifier,
+        udid: entry.hardwareProperties?.udid ?? null,
         platform: 'ios',
         name: entry.deviceProperties?.name ?? entry.identifier,
         model: entry.hardwareProperties?.marketingName,

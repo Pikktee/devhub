@@ -261,6 +261,9 @@ devhub queue free 3fa91c               # ein Lauf hängt: Platz freigeben, ohne 
 - **Schwer ist**, was den Rechner länger als etwa eine Minute auslastet. Alles andere läuft ohne Anstellen.
 - **Kurze nacheinander, lange nebenher.** Läuft etwas länger als fünf Minuten, etwa ein Film, startet der Nächste
   daneben. Höchstens drei zugleich, und nur, wenn genug Arbeitsspeicher frei ist.
+- **Notbremse beim Speicher.** Wird es eng, während mehrere laufen, hält `devhub run` den am längsten laufenden an,
+  bis die anderen fertig sind oder wieder genug frei ist. Er verliert nichts, beendet wird nie etwas. Wer sich
+  selbst anmeldet (`queue hold`), lässt sich nicht anhalten, zählt aber mit.
 - **Messungen allein.** `devhub run --allein -- <befehl>` wartet, bis nichts anderes läuft, und lässt nichts daneben zu.
   Andere dürfen bis zu einer Stunde vor, danach bleibt der Platz für die Messung frei.
 - **Kein Verwalter.** Die Schlange funktioniert auch, wenn der Hub nicht läuft. Stirbt ein Lauf, ist sein Platz
@@ -330,6 +333,17 @@ nennt sie unter „am Handy“, das Plugin nennt sie den Sitzungen. Voraussetzun
   fremder Seiten wird nicht übersetzt.
 - **Anmeldungen bleiben getrennt.** Alle Server liegen unter einem Rechnernamen, und Cookies gelten je Name, nicht je
   Port. HttpOnly-Cookies tragen deshalb unterwegs den Port im Namen.
+
+### iPhone am Kabel bedienen
+
+Ein iPhone, das am Mac hängt, lässt sich vom Handy aus sehen und bedienen: tippen, wischen, Text eingeben, Home. In der
+Oberfläche steht dafür „Bedienen“. Auf dem iPhone läuft währenddessen
+[WebDriverAgent](https://github.com/appium/WebDriverAgent), das devhub startet und anderthalb Minuten nach dem letzten
+Zuschauer beendet. Es lauscht nur auf dem iPhone selbst, devhub erreicht es durchs Kabel. Zugang haben nur gekoppelte Geräte,
+und solange jemand bedient, ist das iPhone belegt.
+
+Einmalig: WebDriverAgent mit `xcodebuild build-for-testing` für das Gerät bauen und den Ordner mit der `.xctestrun` in der
+Registry unter `settings.devices.wda` eintragen. Am iPhone muss der Entwicklermodus an sein.
 
 ## Die Oberfläche
 

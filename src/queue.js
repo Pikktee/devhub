@@ -27,7 +27,7 @@ const lockFile = join(stateDir, 'queue.lock')
  * Ist beim Start kaum Speicher frei, lagert der Rechner aus, und alles wird langsamer als mit Warten.
  * Nach zehn Minuten geht es trotzdem los: Vielleicht gibt den Speicher niemand mehr her.
  */
-const MIN_MEMORY = Number(process.env.DEVHUB_MIN_MEMORY ?? 15)
+export const MIN_MEMORY = Number(process.env.DEVHUB_MIN_MEMORY ?? 15)
 /** Neben einem langen Lauf muss mehr frei sein, denn dessen Bedarf schwankt. Hier hilft auch Geduld nicht darüber hinweg. */
 const MIN_MEMORY_BESIDE = MIN_MEMORY && MIN_MEMORY + 10
 const MEMORY_PATIENCE_MS = Number(process.env.DEVHUB_MEMORY_PATIENCE_MS ?? 10 * 60_000)
@@ -114,8 +114,27 @@ async function liveTickets({ clean = false } = {}) {
   return [...live.filter((t) => !stuck(t)), ...live.filter(stuck)].map((t) => t.ticket)
 }
 
+/** `devhub run` hart beendet, während sein Befehl stillstand: Niemand sonst weckte ihn wieder. */
+async function wakeOrphans(tickets) {
+  for (const { id, pausedAt, processes } of tickets) {
+    const [owner, command] = processes
+    if (!pausedAt || pidExists(owner.pid) || !command) continue
+    const { thaw } = await import('./queue-guard.js')
+    await thaw(command.pid)
+    await notePause(id, null)
+  }
+}
+
+export async function notePause(id, pausedAt) {
+  await locked(async () => {
+    const ticket = readTickets().find((t) => t.id === id)
+    if (ticket) writeJson(ticketFile(id), { ...ticket, pausedAt: pausedAt ?? undefined })
+  })
+}
+
 export async function snapshot() {
   const tickets = await liveTickets()
+  await wakeOrphans(tickets)
   return {
     running: tickets.filter((t) => t.startedAt),
     waiting: tickets.filter((t) => !t.startedAt)
@@ -129,7 +148,8 @@ const ALONE_PATIENCE_MS = 60 * 60_000
 export function nextUp({ running, waiting }, now = Date.now()) {
   if (!running.length) return waiting[0] ?? null
   const isLong = (t) => !t.alone && now - Date.parse(t.startedAt) >= LONG_MS
-  if (running.length >= MAX_RUNNING || !running.every(isLong)) return null
+  // Steht einer wegen Speichermangel still, ist nichts übrig, was ein weiterer nehmen könnte.
+  if (running.length >= MAX_RUNNING || !running.every(isLong) || running.some((t) => t.pausedAt)) return null
   for (const ticket of waiting) {
     if (!ticket.alone) return ticket
     if (now - Date.parse(ticket.queuedAt) > ALONE_PATIENCE_MS) return null
@@ -142,12 +162,14 @@ export function nextUp({ running, waiting }, now = Date.now()) {
  * Position und was gerade läuft, aber nur, wenn sich daran etwas ändert. `alone`: für Messungen,
  * nichts anderes läuft daneben.
  */
-export async function acquire({ label, alone = false, cwd = process.cwd(), onWait, signal, pollMs = 1000 }) {
+export async function acquire({ label, alone = false, pausable = false, cwd = process.cwd(), onWait, signal, pollMs = 1000 }) {
   mkdirSync(queueDir, { recursive: true })
   const ticket = {
     id: randomBytes(3).toString('hex'),
     label: alone ? `${label} (allein)` : label,
     alone,
+    // Nur `devhub run` hat den Befehl in der Hand und kann ihn anhalten.
+    pausable,
     cwd,
     // Damit steht da später der Name der Sitzung statt des Ordners
     session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
@@ -186,8 +208,8 @@ export async function acquire({ label, alone = false, cwd = process.cwd(), onWai
       if (nextUp({ running, waiting }) === own) {
         const beside = running.length > 0
         turnSince = beside ? null : (turnSince ?? Date.now())
-        const { available } = MIN_MEMORY ? await measureMemory() : {}
-        const tooLittle = beside ? available < MIN_MEMORY_BESIDE : available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS
+        const { available, pressure } = MIN_MEMORY ? await measureMemory() : {}
+        const tooLittle = beside ? available < MIN_MEMORY_BESIDE || pressure > 1 : available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS
         if (tooLittle) {
           if (own.waitsFor !== 'memory') writeJson(ticketFile(ticket.id), { ...own, waitsFor: 'memory' })
           return { position: waiting.indexOf(own) + 1, running, memory: available }

@@ -36,7 +36,7 @@ export type ApiProject = {
 }
 
 /** Ein Lauf in der Warteschlange für schwere Arbeit. */
-export type Ticket = { id: string; label: string; session: string | null; sessionTitle?: string | null; place?: string | null; waitsFor?: string }
+export type Ticket = { id: string; label: string; session: string | null; sessionTitle?: string | null; place?: string | null; waitsFor?: string; pausedAt?: string }
 
 export type Queue = { running: Ticket[]; waiting: Ticket[] }
 
@@ -421,7 +421,7 @@ const describeRun = (t: Ticket) => [t.label, t.sessionTitle ?? t.place].filter(B
 export function queueText({ running, waiting }: Queue): string {
   if (!running.length && !waiting.length) return 'Warteschlange: frei, niemand wartet'
   return [
-    ...running.map((t) => `● läuft  ${describeRun(t)}`),
+    ...running.map((t) => `● ${t.pausedAt ? 'angehalten (Speicher knapp)' : 'läuft'}  ${describeRun(t)}`),
     ...waiting.map((t, i) => `○ ${i + 1}.     ${describeRun(t)}${t.waitsFor === 'memory' ? ' (wartet auf freien Arbeitsspeicher)' : ''}`)
   ].join('\n')
 }
