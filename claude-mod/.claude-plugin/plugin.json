@@ -1,6 +1,6 @@
 {
   "name": "devhub",
-  "version": "0.1.0",
-  "description": "Zeigt den devhub-Zustand des Projekts dieser Sitzung und hält Dev-Server-Starts beim Hub.",
+  "version": "0.2.0",
+  "description": "Zeigt den devhub-Zustand des Projekts dieser Sitzung, hält Dev-Server-Starts beim Hub und schwere Läufe in der Warteschlange.",
   "types": "./types/index.d.ts"
 }

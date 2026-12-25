@@ -86,7 +86,7 @@ export function removeLaunchJson(projectPath, { dryRun = false } = {}) {
   }
 }
 
-/** Bash-Globs aus denselben Mustern, die der Claude-Code-Mod prüft. */
+/** Grober als der Claude-Code-Mod: Bash-Globs treffen auch bloßen Text. */
 function caseGlobs() {
   return DEV_SERVER_STARTS.map((pattern) => `*"${pattern}"*`).join('|')
 }

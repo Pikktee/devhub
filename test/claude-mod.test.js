@@ -16,7 +16,8 @@ const {
   withoutDevhubHook,
   withoutPluginDir
 } = await import('../src/adapters/claude.js')
-const { DEV_SERVER_STARTS, matchDevServerStart } = await import('../claude-mod/hooks/dev-server-patterns.js')
+const { DEV_SERVER_STARTS } = await import('../claude-mod/hooks/dev-server-patterns.js')
+const { matchDevServerStart } = await import('../claude-mod/hooks/commands.js')
 
 const MOD = '/repo/devhub/claude-mod'
 
@@ -80,10 +81,12 @@ test('erkennt auch einen handgeschriebenen Inline-Hook', () => {
   assert.deepEqual(withoutDevhubHook({ hooks: { PreToolUse: [inline] } }).settings, {})
 })
 
-test('Hook und Mod prüfen dieselben Muster', () => {
+test('der Mod erkennt alles, was der Bash-Hook sperrt', () => {
   const skript = hookScript('devhub')
-  for (const muster of DEV_SERVER_STARTS) assert.ok(skript.includes(`*"${muster}"*`), muster)
-  assert.equal(matchDevServerStart('cd web && npm run dev -- --port 3000'), 'npm run dev')
+  for (const muster of DEV_SERVER_STARTS) {
+    assert.ok(skript.includes(`*"${muster}"*`), muster)
+    assert.ok(matchDevServerStart(muster === 'http.server' ? `python3 -m ${muster}` : muster), muster)
+  }
   assert.equal(matchDevServerStart('devhub up journey'), undefined)
 })
 

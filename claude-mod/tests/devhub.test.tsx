@@ -2,6 +2,8 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
+import type { Device, Queue } from '../hooks/hub'
+
 /**
  * Eine nachgestellte Hub-API: dieselben Pfade und Formen wie src/server/api.js,
  * die Antworten aus einem veränderbaren Zustand. `reachable: false` spielt den
@@ -14,6 +16,9 @@ type FakeHub = {
   posts: string[]
   statuses: (string | undefined)[]
   opened: string[][]
+  queue: Queue
+  devices: Device[]
+  clock?: ReturnType<typeof mock.clock>
 }
 
 const ROOT = '/Users/test/Dev'
@@ -25,6 +30,7 @@ function overview(hub: FakeHub) {
     hub: { port: 4100 },
     summary: {},
     conflicts: [],
+    queue: hub.queue,
     projects: [
       {
         name: 'journey',
@@ -88,15 +94,16 @@ function overview(hub: FakeHub) {
 }
 
 function fakeHub(on: On, { cwd = `${ROOT}/journey/src`, reachable = true } = {}): FakeHub {
-  const hub: FakeHub = { reachable, journeyState: 'läuft', worktreeStarted: false, posts: [], statuses: [], opened: [] }
+  const hub: FakeHub = { reachable, journeyState: 'läuft', worktreeStarted: false, posts: [], statuses: [], opened: [], queue: { running: [], waiting: [] }, devices: [] }
   mock.env(on, { HOME: '/Users/test' })
-  mock.clock(on)
+  hub.clock = mock.clock(on)
   on('fs.read', ($, e) => {
     if (e.path === '/Users/test/.config/devhub/registry.json') return { value: JSON.stringify({ settings: { hubPort: 4100 } }) }
     throw new Error('ENOENT')
   })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('session.cwd', () => ({ value: cwd }))
+  on('session.id', () => ({ value: 'ich' }))
   on('command.register', ($, e) => ({ value: { command: e.name } }))
   on('tool.register', ($, e) => ({ value: { tool: `mcp__devhub__${e.name}` } }))
   on('ui.status', ($, e) => {
@@ -114,6 +121,9 @@ function fakeHub(on: On, { cwd = `${ROOT}/journey/src`, reachable = true } = {})
     expect(url.host).toBe('127.0.0.1:4100')
     const json = (body: unknown, status = 200) => ({ value: { status, ok: status < 300, headers: {}, text: JSON.stringify(body) } })
     if (url.pathname === '/api/overview') return json(overview(hub))
+    if (url.pathname === '/api/devices') return json({ devices: hub.devices })
+    if (url.pathname === '/api/system')
+      return json({ cpu: { percent: 82, other: 7 }, memory: { available: 41.6 }, problems: [{ text: 'Platte fast voll' }], byCpu: [{ name: 'Film', percent: 60 }], byMemory: [{ name: 'Studio', bytes: 1.5 * 1024 ** 3 }] })
     if (url.pathname === '/api/worktrees/up' && e.init?.method === 'POST') {
       hub.posts.push(`worktree-up ${e.init.body}`)
       hub.worktreeStarted = true
@@ -147,17 +157,17 @@ const BAND = {
 } as const
 
 describe('Statuszeile', () => {
-  test('nennt Zustand, Anzeigenamen und Frontend-URL', async ($, on) => {
+  test('nennt den Zustand, Adresse und Name stehen im Band', async ($, on) => {
     const hub = fakeHub(on)
     await start($)
-    expect(hub.statuses.at(-1)).toBe('devhub ● läuft · Maptale · http://maptale.localhost:5123')
+    expect(hub.statuses.at(-1)).toBe('devhub ● läuft')
   })
 
-  test('aus: nennt den Startbefehl statt einer URL', async ($, on) => {
+  test('nennt auch, dass der Server aus ist', async ($, on) => {
     const hub = fakeHub(on)
     hub.journeyState = 'gestoppt'
     await start($)
-    expect(hub.statuses.at(-1)).toBe('devhub ○ aus · Maptale · devhub up journey')
+    expect(hub.statuses.at(-1)).toBe('devhub ○ aus')
   })
 
   test('ohne Hub bleibt sie leer', async ($, on) => {
@@ -168,31 +178,29 @@ describe('Statuszeile', () => {
 })
 
 describe('Band über dem Prompt', () => {
-  test('Links zu Frontend und API, solange das Projekt läuft', async ($, on) => {
+  test('zeigt die Adresse und die API, solange das Projekt läuft', async ($, on) => {
     const hub = fakeHub(on)
     await start($)
-    for (const surface of ['terminal', 'desktop'] as const) {
-      const ui = await $.ui.mount({ plugin: 'devhub', surface, ...BAND })
-      const buttons = await ui.findAll({ type: 'Button' })
-      expect(buttons.map((b) => b.text)).toEqual(['Frontend', 'API'])
-      expect(await ui.find({ type: 'Text', text: 'maptale.localhost:5123' })).toBeDefined()
-      await ui.press({ key: 'open-api' })
-      await ui.unmount()
-    }
-    expect(hub.opened).toEqual([['open', 'http://127.0.0.1:8723/'], ['open', 'http://127.0.0.1:8723/']])
+    const terminal = await $.ui.mount({ plugin: 'devhub', surface: 'terminal', ...BAND })
+    expect(await terminal.findAll({ type: 'Button' })).toHaveLength(0)
+    expect((await terminal.findAll({ type: 'Link' })).map((l) => l.props.href)).toEqual(['http://maptale.localhost:5123', 'http://127.0.0.1:8723'])
+    await terminal.unmount()
+    const desktop = await $.ui.mount({ plugin: 'devhub', surface: 'desktop', ...BAND })
+    expect((await desktop.findAll({ type: 'Button' })).map((b) => b.text)).toEqual(['maptale.localhost:5123', 'api'])
+    await desktop.press({ key: 'open-api' })
+    await desktop.unmount()
+    expect(hub.opened).toEqual([['open', 'http://127.0.0.1:8723']])
   })
 
-  test('verschwindet, wenn das Projekt aus ist', async ($, on) => {
+  test('bietet Starten an, wenn das Projekt aus ist', async ($, on) => {
     const hub = fakeHub(on)
     hub.journeyState = 'gestoppt'
-    on('ui.render', ($, e) => {
-      const { Text } = $.ui.resolve(e)
-      return <Text>engine</Text>
-    })
+    on('ui.toast', () => ({ value: undefined }))
     await start($)
-    const ui = await $.ui.mount({ plugin: 'devhub', surface: 'terminal', ...BAND })
-    expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
-    expect(await ui.find({ type: 'Text', text: 'engine' })).toBeDefined()
+    const ui = await $.ui.mount({ plugin: 'devhub', surface: 'desktop', ...BAND })
+    expect((await ui.findAll({ type: 'Button' })).map((b) => b.text)).toEqual(['Starten'])
+    await ui.press({ key: 'do-up' })
+    expect(hub.posts).toEqual(['up journey {"profile":"default"}'])
     await ui.unmount()
   })
 })
@@ -244,6 +252,105 @@ describe('Bash-Sperre', () => {
     await start($)
     const ran = await $.tool.call({ tool: 'Bash', command: 'npm run dev' })
     expect(ran.deny).toBeUndefined()
+  })
+})
+
+describe('Schwere Läufe', () => {
+  const ticket = (session: string, extra = {}) => ({ id: session, label: 'Volle Tests', session, ...extra })
+  const run = ($: Engine, command = 'npm test 2>&1 | tail', extra = {}) => $.tool.call({ tool: 'Bash', command, ...extra })
+  /** Jeder Befehl dauert so lange, wie der Test es will. */
+  const taking = (on: On, hub: FakeHub, ms: () => number) =>
+    on('tool.call', async () => {
+      await hub.clock!.advance(ms())
+      return { result: { stdout: 'ok' } }
+    })
+
+  test('ein kurzer Lauf bleibt unbehelligt', async ($, on) => {
+    const hub = fakeHub(on)
+    taking(on, hub, () => 20_000)
+    await start($)
+    for (let i = 0; i < 2; i++) expect((await run($)).context).toBeUndefined()
+  })
+
+  test('nach einem langen Lauf kommt der Hinweis, der nächste gehört in die Schlange', async ($, on) => {
+    const hub = fakeHub(on)
+    taking(on, hub, () => 90_000)
+    await start($)
+    expect((await run($)).context?.join()).toContain('90 s gedauert')
+    expect((await run($)).deny).toContain('devhub run --name "Volle Tests"')
+    expect((await run($, 'npm test -- test/a.test.ts')).deny).toBeUndefined()
+    expect((await run($, "devhub run --name x -- zsh -c 'npm test'")).deny).toBeUndefined()
+  })
+
+  test('wer sich selbst anmeldet, bekommt keinen Hinweis', async ($, on) => {
+    const hub = fakeHub(on)
+    taking(on, hub, () => {
+      hub.queue = { running: [ticket('ich')], waiting: [] }
+      return 90_000
+    })
+    await start($)
+    expect((await run($)).context).toBeUndefined()
+    expect((await run($)).deny).toBeUndefined()
+  })
+
+  test('im Hintergrund genügt ein Hinweis', async ($, on) => {
+    const hub = fakeHub(on)
+    taking(on, hub, () => 0)
+    await start($)
+    expect((await run($, 'xcodebuild build', { run_in_background: true })).context?.join()).toContain('Xcode-Bau')
+    expect((await run($, 'xcodebuild build', { run_in_background: true })).context).toBeUndefined()
+  })
+
+  test('die Statuszeile nennt den eigenen Platz, fremde Läufe nicht', async ($, on) => {
+    const hub = fakeHub(on)
+    hub.queue = { running: [ticket('andere')], waiting: [ticket('dritte'), ticket('ich')] }
+    await start($)
+    expect(hub.statuses.at(-1)).toContain('Lauf wartet, 1 davor')
+    hub.queue = { running: [ticket('andere')], waiting: [] }
+    await hub.clock!.advance(5000)
+    expect(hub.statuses.at(-1)).not.toContain('Lauf')
+  })
+})
+
+describe('Belegte Testgeräte', () => {
+  const phone = (owner: string): Device => ({
+    id: 'ABC', name: 'Testtelefon', platform: 'android', state: 'dunkel', routes: [{ serial: 'ABC' }, { serial: '10.0.0.5:5555' }],
+    claim: { owner, note: 'Messung', sessionTitle: 'Akku messen', until: 1 }
+  })
+  const adb = ($: Engine, command: string) => $.tool.call({ tool: 'Bash', command })
+
+  test('warnt einmal, wenn eine andere Sitzung es belegt hat', async ($, on) => {
+    const hub = fakeHub(on)
+    hub.devices = [phone(`${ROOT}/anderes`)]
+    on('tool.call', () => ({ result: { stdout: 'ok' } }))
+    await start($)
+    expect((await adb($, 'adb devices')).context).toBeUndefined()
+    expect((await adb($, 'adb -s ZZZ shell ls')).context).toBeUndefined()
+    expect((await adb($, 'adb -s 10.0.0.5:5555 shell ls')).context?.join()).toContain('belegt von Akku messen (Messung)')
+    expect((await adb($, 'adb shell ls')).context).toBeUndefined()
+  })
+
+  test('schweigt bei der eigenen Belegung', async ($, on) => {
+    const hub = fakeHub(on)
+    hub.devices = [phone(`${ROOT}/journey`)]
+    on('tool.call', () => ({ result: { stdout: 'ok' } }))
+    await start($)
+    expect((await adb($, 'adb shell ls')).context).toBeUndefined()
+  })
+})
+
+describe('/devhub für den Rechner', () => {
+  test('queue, system und devices', async ($, on) => {
+    const hub = fakeHub(on, { cwd: '/Users/test/woanders' })
+    hub.queue = { running: [{ id: 'a', label: 'Bau', session: null, sessionTitle: 'App' }], waiting: [{ id: 'b', label: 'Tests', session: null, waitsFor: 'memory' }] }
+    await start($)
+    const ask = async (args: string) => (await $.command.run({ command: 'devhub', args } as never)).text
+    expect(await ask('queue')).toContain('Bau · App')
+    expect(await ask('queue')).toContain('wartet auf freien Arbeitsspeicher')
+    expect(await ask('system')).toContain('Prozessor 82 %, Arbeitsspeicher 42 % verfügbar')
+    expect(await ask('system')).toContain('⚠ Platte fast voll')
+    expect(await ask('system')).toContain('Studio 1,5 GB')
+    expect(await ask('devices')).toBe('Keine Android-Testgeräte gefunden')
   })
 })
 
@@ -334,7 +441,7 @@ describe('Worktrees', () => {
     const hub = fakeHub(on, { cwd: `${WORKTREE}/src` })
     on('tool.call', () => ({ result: { stdout: 'sollte nie laufen' } }))
     await imWorktree($)
-    expect(hub.statuses.at(-1)).toBe('devhub ○ aus · Maptale · Worktree · devhub up .')
+    expect(hub.statuses.at(-1)).toBe('devhub ○ aus')
     const ran = await $.tool.call({ tool: 'Bash', command: 'npm run dev' })
     expect(ran.deny).toContain('devhub up .')
     expect(ran.deny).not.toContain('maptale.localhost:5123')
@@ -364,7 +471,7 @@ describe('Worktrees', () => {
     hub.worktreeStarted = true
     on('prompt.context', ($, e) => ({ blocks: e.blocks }))
     await imWorktree($)
-    expect(hub.statuses.at(-1)).toBe('devhub ● läuft · Maptale · optionen · http://optionen.maptale.localhost:5210')
+    expect(hub.statuses.at(-1)).toBe('devhub ● läuft')
     const { blocks } = await $.prompt.context({ blocks: [] })
     const text = blocks.find((b) => b.name === 'devhub')?.text ?? ''
     expect(text).toContain('http://optionen.maptale.localhost:5210')

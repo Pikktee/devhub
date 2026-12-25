@@ -34,9 +34,33 @@ export type ApiProject = {
   pendingWorktrees?: { path: string; label?: string }[]
 }
 
+/** Ein Lauf in der Warteschlange für schwere Arbeit. */
+export type Ticket = { id: string; label: string; session: string | null; sessionTitle?: string | null; place?: string | null; waitsFor?: string }
+
+export type Queue = { running: Ticket[]; waiting: Ticket[] }
+
+export type Device = {
+  id: string
+  name: string
+  platform: string
+  state: string
+  /** Dasselbe Telefon hat über Kabel und WLAN verschiedene Kennungen. */
+  routes?: { serial: string }[]
+  claim: { owner: string; note?: string; sessionTitle?: string | null; until: number } | null
+}
+
+export type System = {
+  cpu: { percent: number; other: number }
+  memory: { available: number }
+  problems: { text: string }[]
+  byCpu: { name: string; percent: number }[]
+  byMemory: { name: string; bytes: number }[]
+}
+
 export type Overview = {
   hub: { port: number }
   conflicts: unknown[]
+  queue?: Queue
   projects: ApiProject[]
 }
 
@@ -341,6 +365,72 @@ export function denyText(pattern: string, view: DevhubView | null): string {
     return `${head} ${view.displayName} läuft nur teilweise (${where}; aus: ${off.join(', ')}). Stattdessen: \`devhub restart ${view.name}\`, bei Fehlern \`devhub logs ${view.name}\`.`
   }
   return `${head} ${view.displayName} ist gerade aus. Stattdessen: \`${upCommand(view)}\` startet alle Prozesse des Profils (${view.processes.map((p) => p.name).join(', ') || 'keine'}) abgekoppelt; danach \`devhub status ${view.name}\`.`
+}
+
+/** Der eigene Lauf dieser Sitzung in der Statuszeile. */
+export function runText(queue: Queue | undefined, session: string): string | undefined {
+  if (!queue) return undefined
+  if (queue.running.some((t) => t.session === session)) return 'schwerer Lauf läuft'
+  const ahead = queue.waiting.findIndex((t) => t.session === session)
+  if (ahead < 0) return undefined
+  if (queue.waiting[ahead]?.waitsFor === 'memory') return 'Lauf wartet auf freien Arbeitsspeicher'
+  return ahead ? `Lauf wartet, ${ahead} davor` : 'Lauf wartet, kommt als Nächster'
+}
+
+const runCommand = (name: string) => `devhub run --name "${name}" -- zsh -c '…'`
+
+/** Nach einem langen Lauf, der sich nicht angemeldet hat. */
+export const slowRunText = (name: string, ms: number) =>
+  `devhub: „${name}“ hat ${Math.round(ms / 1000)} s gedauert und stand nicht in der Warteschlange. ` +
+  `So sieht ihn niemand, und mehrere solcher Läufe bremsen sich gegenseitig. Ab jetzt in dieser Sitzung: \`${runCommand(name)}\`, mit run_in_background.`
+
+export const denySlowRunText = (name: string) =>
+  `Nicht gestartet: „${name}“ lief in dieser Sitzung schon einmal länger als eine Minute. Bitte über die Warteschlange und mit run_in_background: \`${runCommand(name)}\` (den ganzen Befehl einsetzen). ` +
+  'Einzelne Testdateien laufen ohne Anmeldung.'
+
+export const backgroundRunText = (name: string) =>
+  `devhub: „${name}“ läuft im Hintergrund, ist aber nicht angemeldet. Dauert so etwas länger als etwa eine Minute, beim nächsten Mal \`${runCommand(name)}\`.`
+
+const insideOwner = (cwd: string, owner: string) => cwd === owner || cwd.startsWith(`${owner}/`)
+
+/** Trifft ein `adb`- oder `devicectl`-Befehl ein Gerät, das eine andere Sitzung für sich belegt hat? */
+export function claimedDevice(words: readonly string[], devices: readonly Device[], cwd: string): Device | undefined {
+  const isNamed = (d: Device) => [d.id, ...(d.routes ?? []).map((r) => r.serial)].some((n) => words.includes(n))
+  // Ohne Angabe nimmt adb das einzige erreichbare Gerät.
+  const reachable = devices.filter((d) => d.platform === 'android' && d.state !== 'nicht erreichbar')
+  const target = devices.find(isNamed) ?? (words.includes('-s') || reachable.length !== 1 ? undefined : reachable[0])
+  return target?.claim && !insideOwner(cwd, target.claim.owner) ? target : undefined
+}
+
+const claimedByText = (claim: NonNullable<Device['claim']>) => claim.sessionTitle ?? claim.owner.split('/').pop()
+
+export const claimText = (d: Device) =>
+  `devhub: ${d.name} ist gerade belegt${d.claim ? ` von ${claimedByText(d.claim)}${d.claim.note ? ` (${d.claim.note})` : ''}` : ''}. ` +
+  'Eingriffe stören dort womöglich eine Messung. Anderes Gerät nehmen oder warten; `devhub devices` zeigt alle.'
+
+const describeRun = (t: Ticket) => [t.label, t.sessionTitle ?? t.place].filter(Boolean).join(' · ')
+
+export function queueText({ running, waiting }: Queue): string {
+  if (!running.length && !waiting.length) return 'Warteschlange: frei, niemand wartet'
+  return [
+    ...running.map((t) => `● läuft  ${describeRun(t)}`),
+    ...waiting.map((t, i) => `○ ${i + 1}.     ${describeRun(t)}${t.waitsFor === 'memory' ? ' (wartet auf freien Arbeitsspeicher)' : ''}`)
+  ].join('\n')
+}
+
+export function systemText(s: System): string {
+  const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1).replace('.', ',')} GB`
+  return [
+    `Prozessor ${s.cpu.percent} %, Arbeitsspeicher ${Math.round(s.memory.available)} % verfügbar`,
+    ...s.problems.map((p) => `⚠ ${p.text}`),
+    `Prozessor: ${[...s.byCpu.map((c) => `${c.name} ${c.percent} %`), `Übriges ${s.cpu.other} %`].join(', ')}`,
+    `Arbeitsspeicher: ${s.byMemory.map((c) => `${c.name} ${gigabytes(c.bytes)}`).join(', ')}`
+  ].join('\n')
+}
+
+export function devicesText(devices: readonly Device[]): string {
+  if (!devices.length) return 'Keine Android-Testgeräte gefunden'
+  return devices.map((d) => `${d.name}: ${d.state}${d.claim ? `, belegt von ${claimedByText(d.claim)}` : ''}`).join('\n')
 }
 
 const LOCAL_PORT = /(?:\blocalhost|\b127\.0\.0\.1|\b0\.0\.0\.0|\[::1\]|\b[a-z0-9-]+\.localhost):(\d{2,5})\b/gi
