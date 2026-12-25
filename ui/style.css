@@ -548,6 +548,11 @@ body::before {
 .vergessen b { font-weight: 550; color: var(--text); }
 .warteschlange { margin-bottom: 16px; }
 .warteschlange[hidden] { display: none; }
+.fortschritt { display: block; white-space: normal; }
+.fortschritt progress { display: block; width: 100%; height: 3px; margin-top: 4px; appearance: none; border: 0; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, currentColor 18%, transparent); }
+.fortschritt progress::-webkit-progress-bar { background: transparent; }
+.fortschritt progress::-webkit-progress-value { background: currentColor; }
+.fortschritt progress::-moz-progress-bar { background: currentColor; }
 .liste > :first-child {
   border-top-left-radius: 11px;
   border-top-right-radius: 11px;

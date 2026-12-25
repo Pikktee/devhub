@@ -53,6 +53,15 @@ struct Run: Decodable, Identifiable, Equatable {
     let worktree: String?
     let sessionTitle: String?
     let waitsFor: String?
+    let pausedAt: String?
+    let progress: Progress?
+
+    struct Progress: Decodable, Equatable { let percent: Double?; let text: String }
+    /// Wie es um den Lauf steht, der Balken dazu kommt aus `progress.percent`.
+    var status: String {
+        let time = pausedAt == nil ? since.map { "Läuft seit \($0.age())" } ?? "Läuft" : "Angehalten, Speicher knapp"
+        return progress.map { "\(time) · \($0.text)" } ?? time
+    }
 
     var since: Date? { startedAt.flatMap(Date.init(hubTime:)) }
 

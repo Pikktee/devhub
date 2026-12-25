@@ -1,7 +1,7 @@
 import { randomBytes, randomInt } from 'node:crypto'
 import http from 'node:http'
 import { homedir, networkInterfaces } from 'node:os'
-import { described, listDevices, screenshot, setDisplay } from './devices/index.js'
+import { appleLive, described, listDevices, screenshot, setDisplay } from './devices/index.js'
 import { CONTROL_OWNER, CONTROL_PORT, testRunFile } from './devices/control.js'
 import { phoneUrlOf } from './phone-url.js'
 import { freeSlot, moveBefore, moveToFront } from './queue.js'
@@ -116,7 +116,7 @@ export const remoteSystem = ({ byCpu, byMemory, ...rest }) => {
 export function remoteView({ projects, queue }) {
   const run = (t) => ({
     id: t.id,
-    label: withoutHome(t.label.replace(` in ${t.cwd}`, '').replace(/^(ba|z)?sh -l?c /, '')),
+    label: withoutHome(t.label.replace(` in ${t.cwd}`, '').replace(/^(ba|z)?sh -l?c /, '').replace(/^\/\S*\//, '')),
     session: t.sessionTitle ?? null,
     project: t.project ?? null,
     worktree: t.worktree ?? null,
@@ -124,7 +124,8 @@ export function remoteView({ projects, queue }) {
     queuedAt: t.queuedAt,
     startedAt: t.startedAt,
     waitsFor: t.waitsFor ?? null,
-    pausedAt: t.pausedAt ?? null
+    pausedAt: t.pausedAt ?? null,
+    progress: t.progress ?? null
   })
   return {
     queue: { running: queue.running.map(run), waiting: queue.waiting.map(run) },
@@ -149,32 +150,16 @@ export function remoteView({ projects, queue }) {
 const remoteClaim = (claim) =>
   claim && { until: claim.until, note: claim.note || null, by: claim.sessionTitle || claim.owner.split('/').at(-1) }
 
-const remoteDevice = ({ id, udid, name, model, os, platform, state, panel, test, problem, claim, screenshot }) => ({
+const remoteDevice = ({ id, cable, name, model, os, platform, state, panel, test, problem, claim, screenshot }) => ({
   id, name, model, os, platform, state, panel, test, problem,
   screenshot: Boolean(screenshot) && state !== 'nicht erreichbar',
   // Gesperrt geht auch: Ohne Code entsperrt die Hilfs-App selbst.
-  control: Boolean(udid && state !== 'nicht erreichbar' && testRunFile() && phoneUrlOf(CONTROL_PORT)),
+  control: Boolean(cable && state !== 'nicht erreichbar' && testRunFile() && phoneUrlOf(CONTROL_PORT)),
   claim: remoteClaim(claim)
 })
 
-const APPLE_FRESH_MS = 20_000
-const APPLE_KEEP_MS = 2 * 60_000
-const apple = { at: 0, devices: [], asking: null }
-
-/** iPhone und iPad antworten erst nach bis zu 20 s. Es kommt sofort, was bekannt ist, gefragt wird nebenher. */
-function appleDevices() {
-  if (!apple.asking && Date.now() > apple.at + APPLE_FRESH_MS) {
-    apple.asking = listDevices({ android: false })
-      .then((devices) => Object.assign(apple, { devices, at: Date.now() }))
-      .catch((err) => console.error(`${timestamp()} devhub  Fernbedienung, Apple-Geräte: ${err.message}`))
-      .finally(() => (apple.asking = null))
-  }
-  const known = Date.now() < apple.at + APPLE_KEEP_MS
-  return { devices: known ? apple.devices : [], asking: !known }
-}
-
 export async function deviceById(id) {
-  const found = apple.devices.find((d) => d.id === id) ?? (await listDevices()).find((d) => d.id === id)
+  const found = [...(await appleLive()), ...(await listDevices({ apple: false }))].find((d) => d.id === id)
   if (!found) throw fail(404, 'Das Gerät ist nicht mehr da.')
   return found
 }
@@ -243,8 +228,9 @@ const actions = [
     'GET',
     /^\/remote\/devices$/,
     async () => {
-      const ios = appleDevices()
-      return { devices: [...(await listDevices({ apple: false })), ...ios.devices].map(remoteDevice), asking: ios.asking }
+      const claims = activeClaims()
+      const [android, apple] = await Promise.all([listDevices({ apple: false }), appleLive()])
+      return { devices: [...android, ...apple.map((d) => ({ ...d, claim: described(claims[d.id]) }))].map(remoteDevice), asking: false }
     }
   ],
   [

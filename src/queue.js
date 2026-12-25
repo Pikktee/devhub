@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
 import { withLock } from './registry.js'
+import { expectedMs, progressOf, ranMs, remember, watchOutput } from './run-progress.js'
 import { readJson, writeJson } from './util/json.js'
 import { measureMemory } from './util/memory.js'
 
@@ -125,18 +126,24 @@ async function wakeOrphans(tickets) {
   }
 }
 
-export async function notePause(id, pausedAt) {
-  await locked(async () => {
+function edit(id, change) {
+  return locked(async () => {
     const ticket = readTickets().find((t) => t.id === id)
-    if (ticket) writeJson(ticketFile(id), { ...ticket, pausedAt: pausedAt ?? undefined })
+    if (ticket) writeJson(ticketFile(id), { ...ticket, ...change(ticket) })
   })
 }
+
+export const notePause = (id, pausedAt) =>
+  edit(id, (t) => ({
+    pausedAt: pausedAt ?? undefined,
+    pausedMs: (t.pausedMs ?? 0) + (!pausedAt && t.pausedAt ? Date.now() - Date.parse(t.pausedAt) : 0)
+  }))
 
 export async function snapshot() {
   const tickets = await liveTickets()
   await wakeOrphans(tickets)
   return {
-    running: tickets.filter((t) => t.startedAt),
+    running: tickets.filter((t) => t.startedAt).map((t) => ({ ...t, progress: progressOf(t) })),
     waiting: tickets.filter((t) => !t.startedAt)
   }
 }
@@ -175,7 +182,8 @@ export async function acquire({ label, alone = false, pausable = false, cwd = pr
     session: process.env.CLAUDE_CODE_SESSION_ID ?? null,
     queuedAt: new Date().toISOString(),
     startedAt: null,
-    processes: [await identify(process.pid)]
+    processes: [await identify(process.pid)],
+    expectedMs: expectedMs({ cwd, label })
   }
   let released = false
   const release = () => {
@@ -235,6 +243,13 @@ export async function acquire({ label, alone = false, pausable = false, cwd = pr
   return {
     id: ticket.id,
     release,
+    /** Liest den Fortschritt aus der Ausgabe von `pid` mit. Rückgabe: aufhören. */
+    follow: (pid) => watchOutput({ pid, ran: () => ranMs(readTickets().find((t) => t.id === ticket.id) ?? ticket), save: (output) => edit(ticket.id, () => ({ output: output ?? undefined })) }),
+    /** Gelungen: Die Dauer hilft, den nächsten Lauf dieses Namens zu schätzen. Vor `release` aufrufen. */
+    async finished() {
+      const own = readTickets().find((t) => t.id === ticket.id)
+      if (own) await remember({ cwd, label }, ranMs(own)).catch(() => {})
+    },
     /** Lebt der Befehl weiter, obwohl devhub hart beendet wurde, bleibt der Platz belegt. */
     async attach(pid) {
       ticket.processes.push(await identify(pid))

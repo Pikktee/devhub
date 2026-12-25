@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import * as registryStore from '../registry.js'
 import { placeOf } from '../sessions.js'
 import { activeClaims, assertFree } from './claims.js'
+import { createAppleLive } from './apple-live.js'
 import { displayOff, displayOn, panelPower } from './display.js'
 import { groupByHardware, parseAdbDevices, parseLocked, parseLockState, readiness } from './parse.js'
+import { onCable } from './usbmux.js'
 import { adbPath, deviceSettings, run, runBinary, shell } from './tools.js'
 
 const HINTS = {
@@ -100,33 +102,40 @@ async function askLocked(id, gone) {
   return first === null && !gone ? ask(8) : first
 }
 
-async function appleDevices(test) {
+/** Was der Mac über gekoppelte Geräte weiß, ohne sie zu fragen. Das dauert keine halbe Sekunde. */
+async function appleList(test) {
   let list
   try {
     list = JSON.parse(await devicectl(['list', 'devices']))?.result?.devices ?? []
   } catch {
     return []
   }
-  return Promise.all(
-    list.map(async (entry) => {
-      // Gefragt wird das Gerät: Der Tunnel steht auch bei einem erreichbaren auf „disconnected".
-      const locked = await askLocked(entry.identifier, entry.connectionProperties?.tunnelState === 'unavailable')
-      return {
-        id: entry.identifier,
-        udid: entry.hardwareProperties?.udid ?? null,
-        platform: 'ios',
-        name: entry.deviceProperties?.name ?? entry.identifier,
-        model: entry.hardwareProperties?.marketingName,
-        os: `iOS ${entry.deviceProperties?.osVersionNumber}`,
-        test: test.includes(entry.identifier),
-        state: readiness({ reachable: locked !== null, locked }),
-        // iPadOS 17 lehnt Bildschirmfotos ab (iPad 6, 2026-12-25), neuere Geräte melden die Fähigkeit.
-        screenshot: Number.parseInt(entry.deviceProperties?.osVersionNumber, 10) > 17,
-        problem: null
-      }
-    })
-  )
+  const cable = await onCable().catch(() => [])
+  return list.map((entry) => ({
+    id: entry.identifier,
+    cable: cable.some((d) => d.udid === entry.hardwareProperties?.udid),
+    udid: entry.hardwareProperties?.udid ?? null,
+    platform: 'ios',
+    name: entry.deviceProperties?.name ?? entry.identifier,
+    model: entry.hardwareProperties?.marketingName,
+    os: `iOS ${entry.deviceProperties?.osVersionNumber}`,
+    test: test.includes(entry.identifier),
+    gone: entry.connectionProperties?.tunnelState === 'unavailable',
+    // iPadOS 17 lehnt Bildschirmfotos ab (iPad 6, 2026-12-25), neuere Geräte melden die Fähigkeit.
+    screenshot: Number.parseInt(entry.deviceProperties?.osVersionNumber, 10) > 17,
+    problem: null
+  }))
 }
+
+/** Gefragt wird das Gerät: Der Tunnel steht auch bei einem erreichbaren auf „disconnected". */
+async function withLockState({ gone, ...device }) {
+  const locked = await askLocked(device.id, gone)
+  return { ...device, state: readiness({ reachable: locked !== null, locked }) }
+}
+
+const appleDevices = async (test) => Promise.all((await appleList(test)).map(withLockState))
+
+export const appleLive = createAppleLive({ list: () => appleList(deviceSettings().test ?? []), complete: withLockState })
 
 /** Dazu der Name der Sitzung, die das Gerät belegt. */
 export const described = (claim) =>

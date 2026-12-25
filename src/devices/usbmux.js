@@ -43,10 +43,15 @@ export const parseDevices = (text) =>
       return { id: Number(value('DeviceID')), usb: value('ConnectionType') === 'USB', udid: value('SerialNumber') }
     })
 
+/** Was gerade wirklich am Kabel hängt, nicht nur im WLAN. */
+export async function onCable({ path = SOCKET } = {}) {
+  const { socket, text } = await ask({ MessageType: 'ListDevices' }, path)
+  socket.destroy()
+  return parseDevices(text).filter((d) => d.usb)
+}
+
 export async function connectTo(udid, port, { path = SOCKET } = {}) {
-  const list = await ask({ MessageType: 'ListDevices' }, path)
-  list.socket.destroy()
-  const found = parseDevices(list.text).find((d) => d.usb && d.udid === udid)
+  const found = (await onCable({ path })).find((d) => d.udid === udid)
   if (!found) throw Object.assign(new Error('Das iPhone hängt nicht am Kabel.'), { status: 409 })
   // Der Port steht in Netzwerk-Bytefolge.
   const { socket, text } = await ask({ MessageType: 'Connect', DeviceID: found.id, PortNumber: ((port & 255) << 8) | (port >> 8) }, path)

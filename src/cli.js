@@ -917,16 +917,16 @@ async function cmdQueue([action, ...rest], flags) {
   const { running, waiting } = await snapshot()
   if (flags.json) return console.log(JSON.stringify({ running, waiting }, null, 2))
   if (!running.length && !waiting.length) return console.log('Frei, niemand wartet.')
-  const row = (t, mark, state, since) => [
+  const row = (t, mark, state, since, more) => [
     mark,
     t.id,
     t.label,
-    `${state} seit ${duration(Date.now() - Date.parse(since))}`,
+    `${state} seit ${duration(Date.now() - Date.parse(since))}${more ? ` · ${more}` : ''}`,
     color.dim(t.cwd)
   ]
   console.log(
     table([
-      ...running.map((t) => (t.pausedAt ? row(t, color.yellow('‖'), 'angehalten (Speicher)', t.pausedAt) : row(t, color.green('●'), 'läuft', t.startedAt))),
+      ...running.map((t) => (t.pausedAt ? row(t, color.yellow('‖'), 'angehalten (Speicher)', t.pausedAt) : row(t, color.green('●'), 'läuft', t.startedAt, t.progress?.text))),
       ...waiting.map((t, i) => row(t, color.dim(String(i + 1)), t.waitsFor === 'memory' ? 'wartet auf Speicher' : 'wartet', t.queuedAt))
     ])
   )
@@ -945,7 +945,10 @@ async function holdSlot(label, alone) {
     if (slot) process.exit(0)
     abort.abort()
   }
-  process.stdin.on('end', finish).on('error', finish).resume()
+  process.stdin.on('end', async () => {
+    await slot?.finished()
+    finish()
+  }).on('error', finish).resume()
   process.stdout.on('error', finish)
   for (const signal of Object.keys(SIGNALS)) process.on(signal, finish)
   slot = await acquire({
@@ -959,6 +962,8 @@ async function holdSlot(label, alone) {
     throw err
   })
   if (abort.signal.aborted) return finish()
+  // Der Lauf selbst ist, wer den Platz bestellt hat.
+  slot.follow(process.ppid)
   console.log('ok')
 }
 
@@ -1006,6 +1011,7 @@ async function cmdRun(_positionals, flags, command) {
   const abort = new AbortController()
   let child
   let unguard
+  let unfollow
   let stopping = null
   for (const signal of Object.keys(SIGNALS)) {
     process.on(signal, () => {
@@ -1051,13 +1057,16 @@ async function cmdRun(_positionals, flags, command) {
       child.once('spawn', () => {
         if (!slot) return
         slot.attach(child.pid).catch(() => {})
+        unfollow = slot.follow(child.pid)
         unguard = guard({ id: slot.id, pid: child.pid, say: (text) => console.error(`devhub: ${text}`) })
       })
       child.once('exit', (code, signal) => resolve(code ?? 128 + (constants.signals[signal] ?? 9)))
     })
     await stopping
   } finally {
+    unfollow?.()
     await unguard?.()
+    if (process.exitCode === 0) await slot?.finished()
     slot?.release()
   }
 }

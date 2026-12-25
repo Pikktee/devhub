@@ -264,6 +264,9 @@ devhub queue free 3fa91c               # ein Lauf hängt: Platz freigeben, ohne 
 - **Notbremse beim Speicher.** Wird es eng, während mehrere laufen, hält `devhub run` den am längsten laufenden an,
   bis die anderen fertig sind oder wieder genug frei ist. Er verliert nichts, beendet wird nie etwas. Wer sich
   selbst anmeldet (`queue hold`), lässt sich nicht anhalten, zählt aber mit.
+- **Fortschritt.** Neben jedem Lauf steht, wie weit er etwa ist und wie lange es noch dauert. Niemand muss dafür etwas tun:
+  Schreibt er Zahlen wie `120/480` oder `35 %` in eine Datei, liest devhub dort mit. Sonst zählt, wie lange die letzten Läufe
+  mit demselben Namen im selben Projekt gedauert haben. Gibt es beides nicht, steht nur da, seit wann er läuft.
 - **Messungen allein.** `devhub run --allein -- <befehl>` wartet, bis nichts anderes läuft, und lässt nichts daneben zu.
   Andere dürfen bis zu einer Stunde vor, danach bleibt der Platz für die Messung frei.
 - **Kein Verwalter.** Die Schlange funktioniert auch, wenn der Hub nicht läuft. Stirbt ein Lauf, ist sein Platz

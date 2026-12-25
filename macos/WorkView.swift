@@ -8,7 +8,7 @@ struct QueueSection: View {
         if !work.running.isEmpty || !work.waiting.isEmpty {
             SectionTitle("Schwere Läufe")
             ForEach(work.running) { run in
-                WorkRow(id: run.id, title: run.title, detail: "Läuft\(run.since.map { " seit \($0.age())" } ?? "") · \(run.place)", color: .green, help: run.cwd, work: work) {
+                WorkRow(id: run.id, title: run.title, detail: "\(run.status) · \(run.place)", color: run.pausedAt == nil ? .green : .orange, help: run.cwd, work: work, percent: run.progress?.percent) {
                     Menu {
                         // Der Lauf selbst geht weiter; das ist für einen, der hängt.
                         Button("Platz freigeben") { Task { await work.perform(.free, on: run) } }
@@ -152,6 +152,7 @@ private struct WorkRow<Actions: View>: View {
     let color: Color
     let help: String
     let work: WorkStore
+    var percent: Double?
     @ViewBuilder let actions: Actions
 
     var body: some View {
@@ -169,6 +170,9 @@ private struct WorkRow<Actions: View>: View {
                 } else {
                     HStack(spacing: 10) { actions }
                 }
+            }
+            if let percent {
+                ProgressView(value: percent, total: 100).controlSize(.mini).padding(.leading, 18).accessibilityHidden(true)
             }
             if let message = work.messages[id] {
                 HStack(alignment: .top) {
