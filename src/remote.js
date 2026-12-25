@@ -4,7 +4,7 @@ import { homedir, networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { configDir } from './paths.js'
 import { listDevices, setDisplay } from './devices/index.js'
-import { freeSlot, moveToFront } from './queue.js'
+import { freeSlot, moveBefore, moveToFront } from './queue.js'
 import { describeProject } from './discovery.js'
 import { load as loadRegistry, withLock } from './registry.js'
 import { down, restart, up } from './supervisor.js'
@@ -201,6 +201,7 @@ const actions = [
   ['POST', /^\/remote\/servers\/([^/]+)\/down$/, ([name], body) => operate('down', name, profileOf(body))],
   ['POST', /^\/remote\/servers\/([^/]+)\/restart$/, ([name], body) => operate('restart', name, profileOf(body))],
   ['POST', /^\/remote\/queue\/([^/]+)\/first$/, ([id]) => moveToFront(id)],
+  ['POST', /^\/remote\/queue\/([^/]+)\/move$/, ([id], body) => moveBefore(id, typeof body.before === 'string' ? body.before : null)],
   ['POST', /^\/remote\/queue\/([^/]+)\/free$/, ([id]) => freeSlot(id)],
   [
     'POST',

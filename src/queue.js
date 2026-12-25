@@ -179,15 +179,28 @@ export async function acquire({ label, cwd = process.cwd(), onWait, signal, poll
   }
 }
 
-export async function moveToFront(id) {
+const changed = (message) => Object.assign(new Error(message), { status: 409 })
+
+/** Ordnet einen Wartenden vor einem anderen ein, ohne `beforeId` ans Ende. `first` heißt: ganz nach vorn. */
+async function place(id, beforeId, { first = false } = {}) {
   return locked(async () => {
     const waiting = (await liveTickets({ clean: true })).filter((t) => !t.startedAt)
     const ticket = waiting.find((t) => t.id === id)
     if (!ticket) throw Object.assign(new Error(`${id} wartet nicht (mehr)`), { status: 404 })
-    if (waiting[0] !== ticket) writeJson(ticketFile(id), { ...ticket, order: waiting[0].order - 1 })
+    if (id === beforeId) return { id }
+    const others = waiting.filter((t) => t !== ticket)
+    const index = first ? 0 : beforeId ? others.findIndex((t) => t.id === beforeId) : others.length
+    // Wer verschiebt, sieht einen Stand von vorhin. Raten, was gemeint war, ordnete womöglich falsch.
+    if (index < 0) throw changed('Die Warteschlange hat sich gerade geändert. Bitte noch einmal verschieben.')
+    others.splice(index, 0, ticket)
+    const start = Math.min(...waiting.map((t) => t.order))
+    others.forEach((t, i) => t.order !== start + i && writeJson(ticketFile(t.id), { ...t, order: start + i }))
     return { id }
   })
 }
+
+export const moveToFront = (id) => place(id, null, { first: true })
+export const moveBefore = (id, beforeId) => place(id, beforeId)
 
 /**
  * Ein Lauf, der hängt, hielte sonst alle dahinter auf. Beendet wird er hier nicht: Bei Vitest

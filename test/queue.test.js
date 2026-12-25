@@ -10,7 +10,7 @@ process.env.DEVHUB_STATE_DIR = mkdtempSync(join(tmpdir(), 'devhub-state-'))
 // Laufen die Tests selbst unter `devhub run`, stellte sich hier sonst nichts an.
 delete process.env.HEAVY_SLOT_HELD
 
-const { acquire, freeSlot, moveToFront, queueDir, snapshot } = await import('../src/queue.js')
+const { acquire, freeSlot, moveBefore, moveToFront, queueDir, snapshot } = await import('../src/queue.js')
 const { repoRoot } = await import('../src/paths.js')
 const { createHub } = await import('../src/server/index.js')
 
@@ -75,6 +75,35 @@ test('der Reihe nach, und Vorgezogene zuerst', async () => {
   await Promise.all(jobs)
   assert.deepEqual(order, ['dritter', 'zweiter'])
   await assert.rejects(moveToFront(waiting[1].id), /wartet nicht/)
+})
+
+test('Wartende lassen sich beliebig umordnen, auch der erste nach unten', async () => {
+  const blocker = await acquire({ label: 'läuft', pollMs })
+  const abort = new AbortController()
+  const pending = []
+  const ids = {}
+  for (const label of ['a', 'b', 'c', 'd']) {
+    pending.push(acquire({ label, pollMs, signal: abort.signal }).catch(() => {}))
+    await until(async () => (ids[label] = (await snapshot()).waiting.find((t) => t.label === label)?.id), `${label} wartet`)
+  }
+  const order = async () => (await snapshot()).waiting.map((t) => t.label).join('')
+  await moveBefore(ids.a, ids.c)
+  assert.equal(await order(), 'bacd')
+  await moveBefore(ids.b, null)
+  assert.equal(await order(), 'acdb')
+  await moveBefore(ids.d, ids.a)
+  assert.equal(await order(), 'dacb')
+  await moveToFront(ids.b)
+  assert.equal(await order(), 'bdac')
+  await assert.rejects(moveBefore(ids.b, 'weg'), { status: 409 })
+  await assert.rejects(moveBefore(blocker.id, ids.a), { status: 404 })
+  // Wer sich danach anstellt, kommt trotzdem ans Ende.
+  pending.push(acquire({ label: 'e', pollMs, signal: abort.signal }).catch(() => {}))
+  await until(async () => (await snapshot()).waiting.length === 5, 'e wartet')
+  assert.equal(await order(), 'bdace')
+  abort.abort()
+  await Promise.all(pending)
+  blocker.release()
 })
 
 test('ein toter Lauf hält keinen Platz, auch wenn seine PID neu vergeben ist', async () => {

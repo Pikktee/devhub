@@ -286,6 +286,7 @@ devhub remote          # Zustand und gekoppelte Geräte, abmelden mit `unpair <k
 | `GET /remote/devices` | Android-Testgeräte |
 | `POST /remote/servers/<name>/up`, `down`, `restart` | `{profile}` |
 | `POST /remote/queue/<kennung>/first`, `free` | Vorziehen, Platz freigeben |
+| `POST /remote/queue/<kennung>/move` | `{before: "<kennung>"}` davor einordnen, ohne `before` ans Ende |
 | `POST /remote/devices/<id>/display` | `{display: "on"\|"off", force}` |
 | `POST /remote/unpair` | Das eigene Gerät abmelden |
 
