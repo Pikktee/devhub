@@ -73,18 +73,18 @@ export function frameReader(onFrame) {
   }
 }
 
-export function createControl(device, { connect = connectTo, launch = launchAgent, idleMs = IDLE_MS } = {}) {
-  let state = 'aus'
+const GONE = 'Die Verbindung zum iPhone steht nicht.'
+
+/**
+ * Jede Sitzung (`run`) führt ihren eigenen Stand. Was nach ihrem Ende noch zurückkommt, eine Antwort, ein beendeter
+ * Prozess, eine wartende Berührung, trifft so nie die nächste.
+ */
+export function createControl(device, { connect = connectTo, launch = launchAgent, idleMs = IDLE_MS, checkMs = 5000, retryMs = 300 } = {}) {
+  let current = null
+  let ending = Promise.resolve()
   let problem = null
-  let child = null
-  let session = null
-  let size = null
-  let stream = null
-  let frame = null
   let number = 0
   let seen = 0
-  let watch = null
-  let line = Promise.resolve()
   const waiting = new Set()
 
   async function ask(method, path, body) {
@@ -114,19 +114,17 @@ export function createControl(device, { connect = connectTo, launch = launchAgen
     waiting.clear()
   }
 
-  async function openStream() {
+  async function openStream(run) {
     const socket = await connect(device.udid, STREAM)
-    stream = socket
+    if (run.ended) return socket.destroy()
+    run.stream = socket
     socket.on('error', () => {})
-    socket.on('close', () => {
-      if (stream !== socket || state !== 'an') return
-      // Reißt der Strom ab, einmal neu versuchen, sonst ist die Hilfs-App weg.
-      openStream().catch(() => stop('Die Verbindung zum iPhone ist abgerissen.'))
-    })
+    socket.on('close', () => reopen(run))
     socket.on(
       'data',
       frameReader((next) => {
-        frame = next
+        run.frame = next
+        run.failures = 0
         number++
         wake()
       })
@@ -135,92 +133,162 @@ export function createControl(device, { connect = connectTo, launch = launchAgen
     socket.resume()
   }
 
+  async function reopen(run) {
+    if (run.ended) return
+    if (++run.failures > 5) return end(run, 'Die Verbindung zum iPhone ist abgerissen.')
+    await sleep(retryMs * run.failures)
+    if (!run.ended) await openStream(run).catch(() => reopen(run))
+  }
+
+  const hold = () => claim(device, { owner: CONTROL_OWNER, note: 'wird vom Handy bedient', hours: 2 })
+
   async function start({ force = false } = {}) {
-    if (state === 'an' || state === 'startet') return
-    await claim(device, { owner: CONTROL_OWNER, note: 'wird vom Handy bedient', hours: 2, force })
-    state = 'startet'
+    // Beenden und gleich wieder öffnen: Erst muss die alte Hilfs-App weg sein.
+    await ending
+    if (current) return
+    const run = { state: 'startet', ended: false, failures: 0, line: Promise.resolve() }
+    current = run
     problem = null
     seen = Date.now()
-    bringUp().catch((err) => {
+    try {
+      if (force) await claim(device, { owner: CONTROL_OWNER, hours: 2, force })
+      await hold()
+    } catch (err) {
+      run.ended = true
+      if (current === run) current = null
+      throw err
+    }
+    if (run.ended) return void (await release(device, { owner: CONTROL_OWNER }).catch(() => {}))
+    bringUp(run).catch((err) => {
+      if (run.ended) return
       console.error(`${timestamp()} devhub  ${device.name} bedienen: ${err.message}`)
-      return stop(err.message)
+      return end(run, err.message)
     })
   }
 
-  async function bringUp() {
-    const ready = () => ask('GET', '/status').then((s) => s?.ready !== false, () => false)
-    // Nach einem Neustart von devhub kann sie noch laufen.
-    if (!(await ready())) {
-      child = launch(device)
-      let ended = false
-      child.once('error', () => (ended = true)).once('exit', () => (ended = true))
-      const until = Date.now() + START_MS
-      while (!(await ready())) {
-        if (state !== 'startet') return
-        if (ended || Date.now() > until) throw new Error('Die Hilfs-App startet nicht. Ist das iPhone entsperrt?')
-        await sleep(500)
+  async function bringUp(run) {
+    const going = () => {
+      if (run.ended) throw new Error('beendet')
+    }
+    const ready = async () => {
+      try {
+        return (await ask('GET', '/status'))?.ready !== false
+      } catch (err) {
+        if (err.status === 409) throw err // hängt nicht am Kabel, da hilft kein Warten
+        return false
+      } finally {
+        going()
       }
     }
-    session = (await ask('POST', '/session', { capabilities: { alwaysMatch: {} } })).sessionId
-    await ask('POST', `/session/${session}/wda/unlock`).catch(() => {})
+    // Nach einem Absturz von devhub kann sie noch laufen.
+    if (!(await ready())) {
+      run.child = launch(device)
+      run.exited = new Promise((resolve) => run.child.once('error', resolve).once('exit', resolve))
+      let gone = false
+      run.exited.then(() => {
+        gone = true
+        if (run.state === 'an') end(run, 'Die Hilfs-App auf dem iPhone wurde beendet.')
+      })
+      const until = Date.now() + START_MS
+      while (!(await ready())) {
+        if (gone || Date.now() > until) throw new Error('Die Hilfs-App startet nicht. Ist das iPhone entsperrt?')
+        await sleep(500)
+        going()
+      }
+    }
+    const { sessionId } = await ask('POST', '/session', { capabilities: { alwaysMatch: {} } })
+    going()
+    run.path = `/session/${sessionId}`
+    await ask('POST', `${run.path}/wda/unlock`).catch(() => {})
+    going()
     // Ohne die Nullen wartet sie vor und nach jeder Berührung auf Stillstand, gut eine Sekunde.
-    await ask('POST', `/session/${session}/appium/settings`, { settings: { waitForIdleTimeout: 0, animationCoolOffTimeout: 0, mjpegServerFramerate: 20, mjpegScalingFactor: 40, mjpegServerScreenshotQuality: 20 } })
-    size = await ask('GET', `/session/${session}/window/size`)
-    if (state !== 'startet') return
-    await openStream()
-    state = 'an'
-    child?.once('exit', () => state === 'an' && stop('Die Hilfs-App auf dem iPhone wurde beendet.'))
-    watch = setInterval(() => Date.now() - seen > idleMs && stop(), Math.min(5000, idleMs))
+    await ask('POST', `${run.path}/appium/settings`, { settings: { waitForIdleTimeout: 0, animationCoolOffTimeout: 0, mjpegServerFramerate: 20, mjpegScalingFactor: 40, mjpegServerScreenshotQuality: 20 } })
+    going()
+    run.size = await ask('GET', `${run.path}/window/size`)
+    going()
+    await openStream(run)
+    going()
+    run.state = 'an'
+    run.watch = setInterval(() => look(run), Math.min(checkMs, idleMs))
   }
 
-  async function stop(why = null) {
-    if (state === 'aus') return
-    state = 'aus'
+  /** Sieht noch jemand zu, und gehört uns das Gerät noch? Die Belegung läuft sonst nach zwei Stunden mitten im Bedienen ab. */
+  async function look(run) {
+    if (Date.now() - seen > idleMs) return end(run)
+    const held = activeClaims()[device.id]
+    if (held?.owner === CONTROL_OWNER && held.until > Date.now() + 3600_000) return
+    try {
+      await hold()
+      if (run.ended && !current) await release(device, { owner: CONTROL_OWNER })
+    } catch (err) {
+      if (err.status === 409) end(run, 'Eine andere Sitzung hat das iPhone übernommen.')
+    }
+  }
+
+  function end(run, why = null) {
+    if (run.ended) return ending
+    run.ended = true
+    if (current === run) current = null
     problem = why
-    clearInterval(watch)
-    stream?.destroy()
-    stream = null
-    frame = null
-    if (child) child.kill('SIGINT')
-    // Von einem früheren devhub übernommen: Sie beendet sich selbst.
-    else ask('GET', '/wda/shutdown').catch(() => {})
-    child = null
+    clearInterval(run.watch)
+    run.stream?.destroy()
+    // Gleich hier, nicht erst nach einem Warten: Beim Ende von devhub bleibt dafür keine Zeit.
+    run.child?.kill('SIGINT')
     wake()
-    await release(device, { owner: CONTROL_OWNER }).catch(() => {})
+    ending = (async () => {
+      if (run.child) {
+        await Promise.race([run.exited, sleep(8000).then(() => run.child.kill('SIGKILL'))])
+      } else if (run.path) await ask('GET', '/wda/shutdown').catch(() => {}) // von einem früheren devhub übernommen
+      await release(device, { owner: CONTROL_OWNER }).catch(() => {})
+    })()
+    return ending
   }
 
-  /** Eines nach dem anderen, sonst überholt ein Tippen das Wischen davor. */
-  function act(run) {
-    if (state !== 'an') throw fail(409, 'Die Verbindung zum iPhone steht nicht.')
+  /** Eines nach dem anderen, sonst überholt ein Tippen das Wischen davor. `still`: ob der Absender noch darf. */
+  function act(still, go) {
+    const run = current
+    if (run?.state !== 'an') throw fail(409, GONE)
     seen = Date.now()
-    const done = line.then(run)
-    line = done.catch(() => {})
+    const done = run.line.then(() => {
+      if (run.ended) throw fail(409, GONE)
+      if (!still()) throw fail(401, 'Dieses Gerät ist nicht mehr gekoppelt.')
+      return go(run)
+    })
+    run.line = done.catch(() => {})
     return done
   }
+  const always = () => true
 
   return {
     start,
-    stop,
-    status: () => ({ name: device.name, state, problem }),
+    stop: () => (current ? end(current) : ending),
+    status: () => ({ name: device.name, state: current?.state ?? 'aus', problem }),
     /** Das nächste Bild nach `after`. Wer langsam lädt, überspringt welche, statt hinterherzuhinken. */
     async next(after, waitMs = 10_000) {
       seen = Date.now()
-      if (state !== 'an') throw fail(409, 'Die Verbindung zum iPhone steht nicht.')
-      if (!frame || number === after) {
+      const run = current
+      if (run?.state !== 'an') throw fail(409, GONE)
+      if (!run.frame || number === after) {
         await new Promise((resolve) => {
-          const timer = setTimeout(resolve, waitMs)
-          waiting.add(() => (clearTimeout(timer), resolve()))
+          const go = () => {
+            clearTimeout(timer)
+            waiting.delete(go)
+            resolve()
+          }
+          const timer = setTimeout(go, waitMs)
+          waiting.add(go)
         })
       }
+      if (run.ended) throw fail(409, GONE)
       seen = Date.now()
-      return frame && number !== after ? { frame, number } : null
+      return run.frame && number !== after ? { frame: run.frame, number } : null
     },
-    touch: (points) => {
-      const body = gesture(points, size ?? { width: 1, height: 1 })
-      return act(() => ask('POST', `/session/${session}/actions`, body))
+    touch: (points, still = always) => {
+      const body = gesture(points, current?.size ?? { width: 1, height: 1 })
+      return act(still, (run) => ask('POST', `${run.path}/actions`, body))
     },
-    type: (text) => act(() => ask('POST', `/session/${session}/wda/keys`, { value: [...String(text).slice(0, 500)] })),
-    home: () => act(() => ask('POST', '/wda/homescreen'))
+    type: (text, still = always) => act(still, (run) => ask('POST', `${run.path}/wda/keys`, { value: [...String(text).slice(0, 500)] })),
+    home: (still = always) => act(still, () => ask('POST', '/wda/homescreen'))
   }
 }
 
@@ -238,7 +306,10 @@ process.once('exit', () => {
 
 /** Beantwortet die Seite. Wer hier ankommt, ist schon als gekoppeltes Gerät erkannt (views.js). */
 export function controlHandler({ find, create = createControl }) {
-  async function route(req, url, origin) {
+  async function route(req, url, origin, still) {
+    const permitted = () => {
+      if (!still()) throw fail(401, 'Dieses Gerät ist nicht mehr gekoppelt.')
+    }
     const [, id, what = ''] = url.pathname.split('/').map(decodeURIComponent)
     if (req.method === 'GET' && !what) return { type: 'text/html; charset=utf-8', body: readFileSync(PAGE) }
     let control = controls.get(id)
@@ -252,6 +323,7 @@ export function controlHandler({ find, create = createControl }) {
     if (req.method === 'GET' && what === 'stand') return { json: control.status() }
     if (req.method === 'GET' && what === 'bild') {
       const next = await control.next(Number(url.searchParams.get('nach')))
+      permitted()
       return next ? { type: 'image/jpeg', body: next.frame, headers: { 'x-nummer': String(next.number) } } : { status: 204, body: '' }
     }
     if (req.method !== 'POST') throw fail(404, 'Das gibt es hier nicht.')
@@ -262,6 +334,7 @@ export function controlHandler({ find, create = createControl }) {
       raw += chunk
       if (raw.length > 50_000) throw fail(413, 'Zu viel auf einmal')
     }
+    permitted()
     const body = JSON.parse(raw || '{}')
     if (what === 'start') {
       try {
@@ -271,17 +344,17 @@ export function controlHandler({ find, create = createControl }) {
         const held = activeClaims()[id]
         throw fail(409, `Das Gerät ist gerade belegt${held?.note ? ` (${held.note})` : ''}.`, { claimed: true })
       }
-    } else if (what === 'finger') await control.touch(body.points)
-    else if (what === 'text') await control.type(body.text)
-    else if (what === 'home') await control.home()
+    } else if (what === 'finger') await control.touch(body.points, still)
+    else if (what === 'text') await control.type(body.text, still)
+    else if (what === 'home') await control.home(still)
     else if (what === 'ende') await control.stop()
     else throw fail(404, 'Das gibt es hier nicht.')
     return { json: { ok: true } }
   }
-  return async (req, res, url, origin) => {
+  return async (req, res, url, origin, still = () => true) => {
     let answer
     try {
-      answer = await route(req, url, origin)
+      answer = await route(req, url, origin, still)
     } catch (err) {
       const known = err.status ?? (err instanceof SyntaxError ? 400 : 502)
       if (known === 502) console.error(`${timestamp()} devhub  iPhone bedienen: ${err.message}`)
@@ -292,6 +365,9 @@ export function controlHandler({ find, create = createControl }) {
       'content-type': answer.type ?? 'application/json; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
+      // Unsichtbar eingebettet lenkte eine andere Seite Berührungen hierher.
+      'content-security-policy': "frame-ancestors 'none'",
+      'cross-origin-resource-policy': 'same-origin',
       ...answer.headers
     })
     res.end(answer.json ? JSON.stringify(answer.json) : answer.body)

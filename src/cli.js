@@ -17,7 +17,7 @@ import {
   up
 } from './supervisor.js'
 import { worktreeInfo } from './git.js'
-import { descendantsOf, isAlive, listenerOn, probePort } from './probe.js'
+import { isAlive, listenerOn, probePort } from './probe.js'
 import { agentContext, readAgentFile } from './agents.js'
 import { inspectLink, linkRuleFiles } from './adapters/link.js'
 import { syncAll, syncGlobal, unsyncProject } from './sync.js'
@@ -32,6 +32,7 @@ import { listDevices, markAsTest, setDisplay } from './devices/index.js'
 import { assertFree, claim, ownerOf, release } from './devices/claims.js'
 import { selectDevice } from './devices/parse.js'
 import { createCode, loadRemote, setRemote, tailnetAddress, unpair } from './remote.js'
+import { signal as sendTo, stillThere, treeOf } from './freeze.js'
 import { guard } from './queue-guard.js'
 import { acquire, freeSlot, moveToFront, snapshot } from './queue.js'
 import { deliver } from './alerts.js'
@@ -872,22 +873,13 @@ const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }
 
 /** Ein Skript reicht das Signal nicht weiter: Ohne den ganzen Baum rechnete der Lauf weiter, obwohl sein Platz frei ist. */
 async function stopTree(pid, signal) {
-  const all = [pid, ...(await descendantsOf(pid).catch(() => []))]
-  const send = (sig) => {
-    for (const target of all) {
-      try {
-        process.kill(target, sig)
-      } catch {
-        /* schon weg */
-      }
-    }
-  }
-  send(signal)
+  const all = await treeOf(pid).catch(() => [{ pid }])
+  sendTo(all, signal)
   // Ein angehaltener Prozess nimmt das Signal erst an, wenn er weiterläuft.
-  send('SIGCONT')
+  sendTo(all, 'SIGCONT')
   const deadline = Date.now() + 10_000
-  while (all.some(isAlive)) {
-    if (Date.now() > deadline) return send('SIGKILL')
+  while (all.some((p) => isAlive(p.pid))) {
+    if (Date.now() > deadline) return sendTo(await stillThere(all).catch(() => []), 'SIGKILL')
     await new Promise((r) => setTimeout(r, 100))
   }
 }
@@ -1019,6 +1011,8 @@ async function cmdRun(_positionals, flags, command) {
       // Strg-C im Terminal erreicht den Befehl schon selbst; ein zweites hieße „sofort abbrechen“.
       const terminal = [process.stdin, process.stdout, process.stderr].some((s) => s.isTTY)
       if (signal !== 'SIGINT' || !terminal) stopping = stopTree(child.pid, signal)
+      // Angehalten hörte er nicht darauf. Wer abbricht, soll auch nicht noch einmal gebremst werden.
+      unguard?.()
     })
   }
 

@@ -322,7 +322,9 @@ export function createMonitor({ everyMs = SAMPLE_MS } = {}) {
   async function measure() {
     const now = await look()
     if (!before) return void (before = now)
-    const [memory, disks, owners] = await Promise.all([measureMemory(), measureDisks(loadRegistry().settings.roots ?? []), ownersOf(now.processes)])
+    const [measured, disks, owners] = await Promise.all([measureMemory(), measureDisks(loadRegistry().settings.roots ?? []), ownersOf(now.processes)])
+    // Eine gescheiterte Messung ist keine Speichernot: Es gilt der letzte Stand.
+    const memory = measured.available === null ? (current?.memory ?? { ...measured, available: 100 }) : measured
     recent.push({
       seconds: (now.at - before.at) / 1000,
       percent: busyBetween(before.used, now.used),

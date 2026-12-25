@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { thaw } from './freeze.js'
 import { stateDir } from './paths.js'
 import { withLock } from './registry.js'
 import { expectedMs, progressOf, ranMs, remember, watchOutput } from './run-progress.js'
@@ -54,7 +55,7 @@ async function locked(fn) {
 function startTimes(pids) {
   return new Promise((resolve) => {
     const env = { ...process.env, LC_ALL: 'C', TZ: 'UTC' }
-    execFile('/bin/ps', ['-o', 'pid=,stat=,lstart=', '-p', pids.join(',')], { env, timeout: 5000 }, (err, stdout) => {
+    const done = (err, stdout) => {
       // Exit 1 ohne Ausgabe heißt „keiner lebt“. Alles andere heißt: ps ging nicht (Sandbox).
       if (err && (err.code !== 1 || err.killed)) return resolve(null)
       const found = new Map()
@@ -63,7 +64,12 @@ function startTimes(pids) {
         if (pid && !stat.startsWith('Z')) found.set(Number(pid), { start, paused: stat.startsWith('T') })
       }
       resolve(found)
-    })
+    }
+    try {
+      execFile('/bin/ps', ['-o', 'pid=,stat=,lstart=', '-p', pids.join(',')], { env, timeout: 5000 }, done)
+    } catch (err) {
+      done(err) // eine Sandbox verbietet schon den Aufruf
+    }
   })
 }
 
@@ -102,11 +108,16 @@ function readTickets() {
 async function liveTickets({ clean = false } = {}) {
   const tickets = readTickets()
   if (!tickets.length) return []
-  const times = await startTimes([...new Set(tickets.flatMap((t) => t.processes.map((p) => p.pid)))])
+  const times = await startTimes([...new Set(tickets.flatMap((t) => [...t.processes, ...(t.frozen ?? [])].map((p) => p.pid)))])
   const lives = ({ pid, start }) => (times && start ? times.get(pid)?.start === start : pidExists(pid))
   const live = []
   for (const ticket of tickets) {
-    if (ticket.processes.some(lives)) live.push({ ticket, paused: ticket.processes.some(({ pid }) => times?.get(pid)?.paused) })
+    // Angehaltene halten die Marke, bis sie jemand geweckt hat, auch wenn ihr Lauf längst tot ist.
+    if ([...ticket.processes, ...(ticket.frozen ?? [])].some(lives)) {
+      // Nur zum Lesen: In die Marke geschrieben, wäre es gleich veraltet.
+      Object.defineProperty(ticket, 'orphan', { value: !ticket.processes.slice(0, 1).some(lives), enumerable: false })
+      live.push({ ticket, paused: ticket.processes.some(({ pid }) => times?.get(pid)?.paused) })
+    }
     else if (clean) rmSync(ticketFile(ticket.id), { force: true })
   }
   live.sort((a, b) => a.ticket.order - b.ticket.order)
@@ -117,11 +128,9 @@ async function liveTickets({ clean = false } = {}) {
 
 /** `devhub run` hart beendet, während sein Befehl stillstand: Niemand sonst weckte ihn wieder. */
 async function wakeOrphans(tickets) {
-  for (const { id, pausedAt, processes } of tickets) {
-    const [owner, command] = processes
-    if (!pausedAt || pidExists(owner.pid) || !command) continue
-    const { thaw } = await import('./queue-guard.js')
-    await thaw(command.pid)
+  for (const { id, pausedAt, frozen, processes, orphan } of tickets) {
+    if (!pausedAt || !orphan) continue
+    await thaw(frozen ?? processes.slice(1))
     await notePause(id, null)
   }
 }
@@ -133,9 +142,11 @@ function edit(id, change) {
   })
 }
 
-export const notePause = (id, pausedAt) =>
+/** `frozen`: wer stillsteht, als [{ pid, start }]. Ohne `pausedAt` läuft er wieder. */
+export const notePause = (id, pausedAt, frozen) =>
   edit(id, (t) => ({
     pausedAt: pausedAt ?? undefined,
+    frozen: pausedAt ? frozen : undefined,
     pausedMs: (t.pausedMs ?? 0) + (!pausedAt && t.pausedAt ? Date.now() - Date.parse(t.pausedAt) : 0)
   }))
 
@@ -143,7 +154,7 @@ export async function snapshot() {
   const tickets = await liveTickets()
   await wakeOrphans(tickets)
   return {
-    running: tickets.filter((t) => t.startedAt).map((t) => ({ ...t, progress: progressOf(t) })),
+    running: tickets.filter((t) => t.startedAt).map((t) => ({ ...t, orphan: t.orphan, progress: progressOf(t) })),
     waiting: tickets.filter((t) => !t.startedAt)
   }
 }
@@ -217,7 +228,8 @@ export async function acquire({ label, alone = false, pausable = false, cwd = pr
         const beside = running.length > 0
         turnSince = beside ? null : (turnSince ?? Date.now())
         const { available, pressure } = MIN_MEMORY ? await measureMemory() : {}
-        const tooLittle = beside ? available < MIN_MEMORY_BESIDE || pressure > 1 : available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS
+        // Ist die Messung gescheitert, spricht nichts gegen den Start. Daneben aber auch nichts dafür.
+        const tooLittle = beside ? MIN_MEMORY > 0 && (available === null || available < MIN_MEMORY_BESIDE || pressure > 1) : available != null && available < MIN_MEMORY && Date.now() - turnSince < MEMORY_PATIENCE_MS
         if (tooLittle) {
           if (own.waitsFor !== 'memory') writeJson(ticketFile(ticket.id), { ...own, waitsFor: 'memory' })
           return { position: waiting.indexOf(own) + 1, running, memory: available }
@@ -237,6 +249,8 @@ export async function acquire({ label, alone = false, pausable = false, cwd = pr
       if (key !== last) onWait?.(state)
       last = key
     }
+    // Der Hub muss dafür nicht laufen.
+    if (readTickets().some((t) => t.pausedAt)) await wakeOrphans(await liveTickets()).catch(() => {})
     await sleep(pollMs)
   }
 
@@ -252,11 +266,8 @@ export async function acquire({ label, alone = false, pausable = false, cwd = pr
     },
     /** Lebt der Befehl weiter, obwohl devhub hart beendet wurde, bleibt der Platz belegt. */
     async attach(pid) {
-      ticket.processes.push(await identify(pid))
-      // Fertig oder freigegeben, während gemessen wurde: Die Marke käme sonst zurück.
-      await locked(async () => {
-        if (!released && existsSync(ticketFile(ticket.id))) writeJson(ticketFile(ticket.id), ticket)
-      })
+      const command = await identify(pid)
+      if (!released) await edit(ticket.id, (t) => ({ processes: [...t.processes, command] }))
     }
   }
 }
@@ -293,6 +304,8 @@ export async function freeSlot(id) {
     const ticket = (await liveTickets()).find((t) => t.id === id && t.startedAt)
     if (!ticket) throw Object.assign(new Error(`${id} läuft nicht (mehr)`), { status: 404 })
     rmSync(ticketFile(id), { force: true })
+    // Ohne Marke fände ihn niemand mehr, der ihn weckt.
+    if (ticket.frozen) await thaw(ticket.frozen)
     return { id, label: ticket.label }
   })
 }

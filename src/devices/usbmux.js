@@ -25,10 +25,11 @@ function ask(fields, path) {
     const onData = (chunk) => {
       seen = Buffer.concat([seen, chunk])
       if (seen.length < 16 || seen.length < seen.readUInt32LE(0)) return
-      socket.off('data', onData).off('error', reject).setTimeout(0)
+      socket.off('data', onData).off('error', reject).off('close', onClose).setTimeout(0)
       resolve({ socket, text: seen.subarray(16, seen.readUInt32LE(0)).toString() })
     }
-    socket.on('data', onData).on('error', reject)
+    const onClose = () => reject(new Error('usbmuxd hat die Verbindung geschlossen'))
+    socket.on('data', onData).on('error', reject).on('close', onClose)
     socket.setTimeout(5000, () => socket.destroy(new Error('usbmuxd antwortet nicht')))
     socket.write(message(fields))
   })

@@ -331,7 +331,8 @@ nennt sie unter „am Handy“, das Plugin nennt sie den Sitzungen. Voraussetzun
 
 - **Nur gekoppelte Geräte.** Dev-Server erlauben Anfragen vom eigenen Rechner oft mehr als fremden, etwa Dateien zu
   schreiben. Ohne Zugang geht ein Aufruf deshalb zur Oberfläche (`X-Devhub-App` nennt ihre Adresse); sie holt mit
-  `POST /remote/open` einen einmaligen Link, der das Cookie setzt. `unpair` sperrt auch hier sofort.
+  `POST /remote/open` einen einmaligen Link, der das Cookie setzt. Link und Cookie gelten nur für diesen einen Server.
+  `unpair` sperrt auch hier sofort und beendet binnen einer Sekunde, was noch offen ist.
 - **Der Server merkt davon nichts.** Er sieht seine eigene `.localhost`-Adresse, Hot Reload geht durch. Die Herkunft
   fremder Seiten wird nicht übersetzt.
 - **Anmeldungen bleiben getrennt.** Alle Server liegen unter einem Rechnernamen, und Cookies gelten je Name, nicht je

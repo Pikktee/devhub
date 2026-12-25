@@ -80,6 +80,7 @@ const PERCENT = /(?<![\w.,-])(\d{1,3}(?:[.,]\d+)?)\s?%/g
 /** Die letzte Zahl im Text, die ein Fortschritt sein könnte. */
 export function readNumbers(text) {
   for (const line of text.split(/[\r\n]+/).reverse()) {
+    if (line.startsWith('devhub: ')) continue // eigene Meldungen nennen Prozente vom Arbeitsspeicher
     const count = [...line.matchAll(COUNT)].map(([, n, of]) => ({ of: Number(of), done: Number(n) / Number(of) })).filter((c) => c.of >= 3 && c.done <= 1)
     const percent = [...line.matchAll(PERCENT)].map(([, n]) => ({ of: '%', done: Number(n.replace(',', '.')) / 100 })).filter((c) => c.done <= 1)
     const found = percent.at(-1) ?? count.at(-1)
@@ -118,7 +119,13 @@ export function trackNumbers() {
 /** Dateien, in die der Lauf schreibt. Nur gelesen: Eine eigene Leitung dazwischen veränderte, wie er sich verhält. */
 async function outputFiles(pid) {
   const pids = [pid, ...(await descendantsOf(pid).catch(() => []))].slice(0, 40)
-  const text = await new Promise((r) => execFile('/usr/sbin/lsof', ['-a', '-w', '-p', pids.join(','), '-d', '1,2', '-Ftn'], { timeout: 5000 }, (_, out) => r(out ?? '')))
+  const text = await new Promise((r) => {
+    const lsof = execFile('/usr/sbin/lsof', ['-a', '-w', '-S', '2', '-p', pids.join(','), '-d', '1,2', '-Ftn'], { timeout: 5000 }, (_, out) => r(out ?? ''))
+    // An einem toten Netzlaufwerk kann es hängen. Das soll das Ende des Laufs nicht aufhalten.
+    lsof.unref()
+    lsof.stdout.unref?.()
+    lsof.stderr.unref?.()
+  })
   return [...new Set([...text.matchAll(/^tREG\nn(\/.+)$/gm)].map(([, file]) => file))]
 }
 

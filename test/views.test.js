@@ -51,6 +51,9 @@ before(async () => {
     seen.push({ url: req.url, method: req.method, headers: req.headers, body })
     if (req.url === '/weiter') return res.writeHead(302, { location: `http://app.localhost:${port}/ziel?x=1`, connection: 'keep-alive' }).end()
     if (req.url === '/login') return res.writeHead(200, { 'set-cookie': ['sitzung=1; Path=/; HttpOnly', 'sprache=de; Path=/; Domain=app.localhost'] }).end()
+    if (req.url === '/seltsam') return res.writeHead(777).end()
+    if (req.url === '/falsch') return res.writeHead(200, { 'set-cookie': `__Host-devhub-ansicht-${port}=x; Path=/; Secure` }).end()
+    if (req.url === '/strom') return res.write('teil')
     res.end('hallo')
   })
   app.on('upgrade', (req, socket) => {
@@ -90,7 +93,7 @@ const enter = async (path = '/tour?a=1') => {
 test('ohne Kopplung kommt nichts bis zum Server', async () => {
   seen.length = 0
   assert.equal((await ask('/doku/api/schreiben', { method: 'POST', body: '{}' })).status, 401)
-  assert.equal((await ask('/', { headers: { cookie: '__Host-devhub-ansicht=abc123.falsch' } })).status, 401)
+  assert.equal((await ask('/', { headers: { cookie: `__Host-devhub-ansicht-${port}=abc123.falsch` } })).status, 401)
   await views.rememberApp('https://devhub.example.net')
   const res = await ask('/tour?a=1')
   assert.equal(res.headers.location, `https://devhub.example.net/ansehen?port=${port}&pfad=%2Ftour%3Fa%3D1`)
@@ -157,6 +160,43 @@ test('http2 geht durch, WebSockets nur von der eigenen Seite', async () => {
   assert.equal(await ws(base()), 'echo ping')
   assert.equal(await ws('https://boese.net'), 401)
   assert.equal(await ws(base(), ''), 401)
+})
+
+test('eine Karte und ihr Cookie öffnen nur diesen einen Server', async () => {
+  const { cookie } = await enter()
+  assert.match(cookie, new RegExp(`^__Host-devhub-ansicht-${port}=`))
+  const other = views.createView({ ...tls, port: 4020, origin: 'https://localhost:24020', target: { port: 4020, host: 'x', origin: 'http://x', handle: (_req, res) => res.end('iPhone') } })
+  await new Promise((r) => other.server.listen(0, '127.0.0.1', r))
+  const there = (path, headers = {}) =>
+    new Promise((resolve, reject) => https.get(`https://localhost:${other.server.address().port}${path}`, { headers, rejectUnauthorized: false, agent: false }, (res) => (res.resume(), resolve(res.statusCode))).on('error', reject))
+  const link = new URL(views.openLink(device, port, '/'))
+  assert.equal(await there(link.pathname + link.search), 403)
+  const post = { 'sec-fetch-mode': 'cors' }
+  assert.equal(await there('/', { ...post, cookie }), 401)
+  assert.equal(await there('/', { ...post, cookie: cookie.replace(`-${port}=`, '-4020=') }), 401)
+  other.stop()
+})
+
+test('seltsame Antworten beenden devhub nicht, und den Zugang setzt nur devhub', async () => {
+  const { cookie } = await enter()
+  const client = http2.connect(base(), { rejectUnauthorized: false })
+  const stream = client.request({ ':path': '/seltsam', cookie })
+  const status = await new Promise((r) => stream.on('response', (h) => r(h[':status'])))
+  client.close()
+  assert.equal(status, 502)
+  assert.equal((await ask('/falsch', { headers: { cookie } })).headers['set-cookie'], undefined)
+})
+
+test('Abmelden beendet auch, was schon offen ist', async () => {
+  const { cookie } = await enter()
+  const ended = []
+  const ws = https.request(base() + '/hmr', { rejectUnauthorized: false, agent: false, headers: { cookie, origin: base(), connection: 'Upgrade', upgrade: 'websocket' } })
+  await new Promise((r) => ws.on('upgrade', (_res, socket) => (socket.on('error', () => {}).on('close', () => ended.push('ws')), r())).end())
+  const slow = https.get(base() + '/strom', { rejectUnauthorized: false, agent: false, headers: { cookie } })
+  await new Promise((r) => slow.on('response', (res) => (res.on('error', () => {}).on('close', () => ended.push('strom')).resume(), r())))
+  await changeRemote((c) => void (c.devices = [{ ...device, id: 'anderes', hash: 'e'.repeat(64) }]))
+  await until(() => ended.length === 2)
+  await changeRemote((c) => void (c.devices = [device]))
 })
 
 test('die Adresse steht fest, die Seite schließt mit dem Server und mit dem Abmelden', async () => {

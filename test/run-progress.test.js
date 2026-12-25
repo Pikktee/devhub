@@ -18,6 +18,7 @@ test('nur Zahlen, die Fortschritt sein können', () => {
   assert.equal(read('Bild 3 von 12 fertig'), 0.25)
   assert.equal(read('10 %\r20 %\r35,5 %'), 0.355)
   assert.equal(read('frame 7/20 (35%)'), 0.35)
+  assert.equal(read('Bild 5/10\ndevhub: angehalten, der Arbeitsspeicher ist knapp (12 % verfügbar).'), 0.5)
   for (const no of ['12/25/2026', 'src/3/4.js', '2026-12/25', '5/2', '1/2 ', '250 %', 'v1.2/3.4', 'nichts', '']) assert.equal(read(no), undefined, no)
 })
 

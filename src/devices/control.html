@@ -35,8 +35,8 @@ let running = false
 
 async function send(what, body = {}) {
   const res = await fetch(base + what, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  const answer = await res.json()
-  if (!res.ok) throw Object.assign(new Error(answer.error), answer)
+  const answer = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(answer.error), answer, { status: res.status })
 }
 function say(text, label, run) {
   running = false
@@ -49,32 +49,49 @@ function say(text, label, run) {
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 
+async function status() {
+  const res = await fetch(base + 'stand')
+  const answer = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(answer.error), { status: res.status })
+  return answer
+}
+const unpaired = () => say('Dieses Handy ist nicht mehr gekoppelt.', 'Neu laden', () => location.reload())
+
 async function start(force = false) {
   say('Das iPhone wird verbunden, das dauert etwa 15 Sekunden …')
   try {
     await send('start', { force })
     for (;;) {
-      const { state, problem, name } = await (await fetch(base + 'stand')).json()
+      const { state, problem, name } = await status()
       document.title = `${name} bedienen`
       if (state === 'an') return watch()
       if (state === 'aus') return say(problem ?? 'Das hat nicht geklappt.', 'Noch einmal', () => start())
       await pause(700)
     }
   } catch (err) {
-    say(err.message ?? 'Der Mac antwortet nicht.', err.claimed ? 'Trotzdem bedienen' : 'Noch einmal', () => start(Boolean(err.claimed)))
+    if (err.status === 401) return unpaired()
+    say(err.message || 'Der Mac antwortet nicht.', err.claimed ? 'Trotzdem bedienen' : 'Noch einmal', () => start(Boolean(err.claimed)))
   }
 }
 
 async function watch() {
   running = true
-  let after = -1, misses = 0
+  let after = -1, misses = 0, returned = false
   while (running) {
     // Im Hintergrund nichts laden; nach anderthalb Minuten beendet der Mac die Verbindung von selbst.
-    if (document.hidden) { await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true })); continue }
+    if (document.hidden) { await new Promise((r) => document.addEventListener('visibilitychange', r, { once: true })); returned = true; continue }
     try {
       const res = await fetch(`${base}bild?nach=${after}`)
       if (!running) return // Beendet, während das Bild unterwegs war
-      if (res.status === 409) return start()
+      if (res.status === 401) return unpaired()
+      if (res.status === 409) {
+        const { state, problem } = await status()
+        // Wer aus dem Hintergrund kommt, will weitermachen. Sonst hat es jemand beendet, oder es ging etwas schief.
+        if (state !== 'aus' || (returned && !problem)) return start()
+        return say(problem ?? 'Die Verbindung wurde beendet.', 'Wieder verbinden', () => start())
+      }
+      if (res.status !== 200 && res.status !== 204) throw new Error(`Antwort ${res.status}`)
+      returned = false
       if (res.status === 200) {
         after = Number(res.headers.get('x-nummer'))
         const image = await createImageBitmap(await res.blob())

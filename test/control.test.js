@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 
 process.env.DEVHUB_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'devhub-config-'))
 process.env.DEVHUB_STATE_DIR = mkdtempSync(join(tmpdir(), 'devhub-state-'))
@@ -31,6 +32,7 @@ async function fakeAgent(t) {
   const api = http.createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
+    if (req.url.endsWith('/actions')) await new Promise((r) => setTimeout(r, 150))
     calls.push({ path: req.url, body: body && JSON.parse(body) })
     const value = req.url === '/session' ? { sessionId: 's1' } : req.url.endsWith('/window/size') ? { width: 390, height: 844 } : { ready: true }
     res.end(JSON.stringify({ value }))
@@ -46,11 +48,14 @@ async function fakeAgent(t) {
     stream.close()
     for (const s of streams) s.destroy()
   })
-  const child = Object.assign(new EventEmitter(), { kill: (signal) => (child.killed = signal) })
+  // Wie der echte: Er endet erst ein wenig nach dem Signal.
+  const child = Object.assign(new EventEmitter(), { kill: (signal) => ((child.killed = signal), setTimeout(() => ((up = false), child.emit('exit', 0)), 40)) })
   let up = false
-  return {
+  const agent = {
     calls,
     child,
+    streams,
+    launches: 0,
     send: (text) => streams.forEach((s) => s.write(part(text))),
     connect: async (udid, port) => {
       assert.equal(udid, 'U-1')
@@ -59,11 +64,13 @@ async function fakeAgent(t) {
       await new Promise((r) => socket.once('connect', r))
       return socket
     },
-    launch: () => {
+    launch() {
+      agent.launches++
       up = true
       return child
     }
   }
+  return agent
 }
 
 test('aus der Spur eines Fingers wird eine Geste in Punkten des Geräts', () => {
@@ -110,7 +117,159 @@ test('stirbt die Hilfs-App, steht der Grund da', async (t) => {
   await control.start()
   await until(() => control.status().state === 'an')
   agent.child.emit('exit', 1)
+  await until(() => control.status().state === 'aus')
   assert.match(control.status().problem, /beendet/)
+})
+
+const make = async (t, more = {}) => {
+  const agent = await fakeAgent(t)
+  const control = createControl(device, { connect: agent.connect, launch: () => agent.launch(), retryMs: 1, ...more })
+  t.after(() => control.stop())
+  return { agent, control, on: () => until(() => control.status().state === 'an') }
+}
+
+test('zwei Starts zugleich ergeben eine Hilfs-App, Beenden davor gar keine', async (t) => {
+  const { agent, control, on } = await make(t)
+  await Promise.all([control.start(), control.start()])
+  await on()
+  assert.equal(agent.launches, 1)
+  await control.stop()
+  await control.start()
+  await control.stop()
+  await new Promise((r) => setTimeout(r, 100))
+  assert.equal(agent.launches, 1)
+  assert.equal(activeClaims().telefon, undefined)
+})
+
+test('Beenden und gleich wieder öffnen: Nichts Altes trifft die neue Sitzung', async (t) => {
+  const { agent, control, on } = await make(t)
+  await control.start()
+  await on()
+  const old = [1, 2, 3].map(() => control.touch([[0, 0, 0]]).then(() => 'getippt', () => 'verworfen'))
+  await new Promise((r) => setTimeout(r, 30))
+  control.stop()
+  await control.start()
+  await on()
+  assert.equal(agent.launches, 2)
+  assert.deepEqual((await Promise.all(old)).slice(1), ['verworfen', 'verworfen'])
+  await new Promise((r) => setTimeout(r, 200))
+  assert.equal(agent.calls.filter((c) => c.path.endsWith('/actions')).length, 1)
+  assert.equal(control.status().state, 'an')
+})
+
+test('schließt der Bilderstrom immer wieder, ist nach wenigen Versuchen Schluss', async (t) => {
+  let opened = 0
+  const agent = await fakeAgent(t)
+  const flaky = createControl(device, {
+    launch: () => agent.launch(),
+    retryMs: 1,
+    connect: async (udid, port) => {
+      const socket = await agent.connect(udid, port)
+      if (port === 9100 && ++opened > 1) socket.destroy()
+      return socket
+    }
+  })
+  t.after(() => flaky.stop())
+  await flaky.start()
+  await until(() => flaky.status().state === 'an')
+  agent.streams.forEach((s) => s.destroy())
+  await until(() => flaky.status().state === 'aus')
+  assert.match(flaky.status().problem, /abgerissen/)
+  assert.ok(opened < 10, String(opened))
+})
+
+test('die Belegung bleibt, solange jemand bedient, und eine Übernahme beendet es', async (t) => {
+  const { control, on } = await make(t, { checkMs: 30 })
+  await control.start()
+  await on()
+  await claim(device, { owner: CONTROL_OWNER, hours: 0.01 })
+  await until(() => activeClaims().telefon.until > Date.now() + 3600_000)
+  await claim(device, { owner: '/andere', force: true })
+  await until(() => control.status().state === 'aus')
+  assert.match(control.status().problem, /übernommen/)
+  await control.stop()
+  assert.equal(activeClaims().telefon.owner, '/andere')
+  await release(device, { owner: '/andere' })
+})
+
+test('ohne Kabel steht das gleich da, ohne die Hilfs-App zu starten', async (t) => {
+  let launched = 0
+  const control = createControl(device, {
+    launch: () => launched++,
+    connect: async () => {
+      throw Object.assign(new Error('Das iPhone hängt nicht am Kabel.'), { status: 409 })
+    }
+  })
+  t.after(() => control.stop())
+  await control.start()
+  await until(() => control.status().state === 'aus')
+  assert.deepEqual([control.status().problem, launched], ['Das iPhone hängt nicht am Kabel.', 0])
+})
+
+test('wer abgemeldet wird, sieht und tippt nichts mehr, auch nicht aus der Schlange', async (t) => {
+  const { agent, control, on } = await make(t)
+  let paired = true
+  const handle = controlHandler({ find: async () => ({ ...device, id: 'ab' }), create: () => control })
+  const server = http.createServer((req, res) => handle(req, res, new URL(req.url, 'http://x'), 'https://ich', () => paired))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  t.after(() => server.close())
+  await control.start()
+  await on()
+  const base = `http://127.0.0.1:${server.address().port}/ab/`
+  const tap = () => fetch(`${base}finger`, { method: 'POST', body: '{"points":[[0,0,0]]}', headers: { 'content-type': 'application/json', origin: 'https://ich' } })
+  const first = await fetch(`${base}bild?nach=-1`)
+  assert.equal(first.headers.get('content-security-policy'), "frame-ancestors 'none'")
+  const image = fetch(`${base}bild?nach=${first.headers.get('x-nummer')}`)
+  const taps = [tap(), tap()]
+  await new Promise((r) => setTimeout(r, 60))
+  paired = false
+  agent.send('geheim')
+  assert.equal((await image).status, 401)
+  assert.deepEqual((await Promise.all(taps)).map((r) => r.status).sort(), [200, 401])
+})
+
+test('schließt usbmuxd ohne Antwort, wartet niemand ewig', async (t) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'dh-')), 's')
+  const server = net.createServer((s) => s.end())
+  await new Promise((r) => server.listen(path, r))
+  t.after(() => server.close())
+  await assert.rejects(connectTo('U-1', 8100, { path }), /geschlossen/)
+})
+
+/** Das echte Skript der Seite, mit Attrappen statt Browser. */
+async function runPage(answers) {
+  const script = readFileSync(new URL('../src/devices/control.html', import.meta.url), 'utf8').split('<script>')[1].split('</script>')[0]
+  const counts = {}
+  const texts = []
+  const element = () => new Proxy({ style: {}, getContext: () => ({ drawImage() {} }), addEventListener() {} }, { set: (t, k, v) => ((t[k] = v), k === 'textContent' && texts.push(v), true) })
+  const found = {}
+  const respond = ([status, body = {}]) => ({ status, ok: status < 400, json: async () => body, headers: { get: () => '1' }, blob: async () => ({}) })
+  vm.runInNewContext(script, {
+    document: { querySelector: (s) => (found[s] ??= element()), hidden: false, addEventListener() {} },
+    location: { pathname: '/id' },
+    setTimeout,
+    createImageBitmap: async () => ({ width: 1, height: 1, close() {} }),
+    fetch: async (url) => {
+      const what = url.split('/').pop().split('?')[0]
+      const nth = (counts[what] = (counts[what] ?? 0) + 1)
+      await new Promise((r) => setImmediate(r))
+      const answer = answers[what]
+      return respond(typeof answer === 'function' ? answer(nth) : (answer ?? [200]))
+    }
+  })
+  await new Promise((r) => setTimeout(r, 400))
+  return { counts, last: texts.filter(Boolean).at(-1), texts }
+}
+
+test('die Seite hört auf zu fragen und sagt, warum', async () => {
+  const on = [200, { state: 'an', name: 'x' }]
+  const unpaired = await runPage({ bild: [401], stand: on })
+  assert.equal(unpaired.counts.bild, 1)
+  assert.ok(unpaired.texts.includes('Dieses Handy ist nicht mehr gekoppelt.'))
+  assert.ok((await runPage({ bild: [404], stand: on })).counts.bild <= 2)
+  const ended = await runPage({ bild: [409], stand: (n) => (n === 1 ? on : [200, { state: 'aus', problem: 'Kabel weg', name: 'x' }]) })
+  assert.deepEqual([ended.counts.bild, ended.counts.start], [1, 1])
+  assert.ok(ended.texts.includes('Kabel weg'))
 })
 
 test('fremde Seiten steuern nichts, und eine Belegung gilt', async (t) => {

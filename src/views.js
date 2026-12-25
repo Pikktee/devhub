@@ -31,8 +31,12 @@ function parseUrl(text, base) {
 
 // ---------------------------------------------------------------- Zugang
 
-/** Hängt an der Prüfsumme des Geräts: Wer abgemeldet wird, kommt sofort auch hier nicht mehr hinein. */
-const passOf = (device) => `${device.id}.${createHmac('sha256', device.hash).update('ansehen').digest('base64url')}`
+/**
+ * Hängt an der Prüfsumme des Geräts: Wer abgemeldet wird, kommt sofort auch hier nicht mehr hinein. Und am Port: Was
+ * sich eine Seite erschleicht, öffnet nur sie selbst, nicht die übrigen Server und nicht das iPhone.
+ */
+const passOf = (device, port) => `${device.id}.${createHmac('sha256', device.hash).update(`ansehen:${port}`).digest('base64url')}`
+const cookieOf = (port) => `${COOKIE}-${port}`
 
 const cookiesOf = (header = '') =>
   header
@@ -44,12 +48,24 @@ const cookiesOf = (header = '') =>
       return at < 0 ? [part, ''] : [part.slice(0, at), part.slice(at + 1)]
     })
 
-function allowed(req) {
-  const given = cookiesOf(req.headers.cookie).find(([name]) => name === COOKIE)?.[1]
-  const device = given && loadRemote().devices.find((d) => d.id === given.split('.')[0])
+function allowed(req, port) {
+  const given = cookiesOf(req.headers.cookie).find(([name]) => name === cookieOf(port))?.[1]
+  const { enabled, devices } = loadRemote()
+  const device = given && enabled && devices.find((d) => d.id === given.split('.')[0])
   if (!device) return false
-  const [a, b] = [Buffer.from(given), Buffer.from(passOf(device))]
+  const [a, b] = [Buffer.from(given), Buffer.from(passOf(device, port))]
   return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/** Was gerade offen ist (WebSockets, laufende Antworten), endet mit dem Abmelden und nicht erst, wenn es fertig ist. */
+const connections = new Set()
+function watchAccess(req, port, connection) {
+  const entry = { still: () => allowed(req, port), close: () => connection.destroy() }
+  connections.add(entry)
+  connection.once('close', () => connections.delete(entry))
+}
+function closeForbidden() {
+  for (const entry of connections) if (!entry.still()) entry.close()
 }
 
 const tickets = new Map()
@@ -66,14 +82,14 @@ export function openLink(device, port, path) {
   const now = Date.now()
   for (const [key, t] of tickets) if (t.until < now) tickets.delete(key)
   const ticket = randomBytes(24).toString('base64url')
-  tickets.set(ticket, { device: device.id, until: now + TICKET_MS })
+  tickets.set(ticket, { device: device.id, port, until: now + TICKET_MS })
   return `${view.origin}${ENTER}?${new URLSearchParams({ karte: ticket, zu: localPath(path) })}`
 }
 
-function redeem(ticket) {
+function redeem(ticket, port) {
   const found = tickets.get(ticket)
   tickets.delete(ticket)
-  if (!found || found.until < Date.now()) return null
+  if (!found || found.port !== port || found.until < Date.now()) return null
   return loadRemote().devices.find((d) => d.id === found.device) ?? null
 }
 
@@ -98,7 +114,7 @@ function cookiesFor(header, port) {
   const own = new Map()
   const plain = new Map()
   for (const [name, value] of cookiesOf(header)) {
-    if (name === COOKIE) continue
+    if (name.startsWith(COOKIE)) continue
     const marked = name.match(SUFFIX)
     if (!marked) plain.set(name, value)
     else if (Number(marked[1]) === port) own.set(name.replace(SUFFIX, ''), value)
@@ -107,8 +123,10 @@ function cookiesFor(header, port) {
 }
 
 const setCookieFrom = (line, port) => {
+  // Den Zugang setzt nur devhub.
+  if (line.trimStart().startsWith(COOKIE)) return []
   const kept = line.replace(/;\s*domain=[^;]*/i, '')
-  return /;\s*httponly/i.test(kept) ? kept.replace(/^([^=;]+)=/, `$1.d${port}=`) : kept
+  return [/;\s*httponly/i.test(kept) ? kept.replace(/^([^=;]+)=/, `$1.d${port}=`) : kept]
 }
 
 function requestHeaders(req, { target, origin }) {
@@ -131,7 +149,7 @@ function responseHeaders(res, { target, origin }) {
     const to = parseUrl(headers.location)
     if (to && Number(to.port) === target.port && /^(127\.0\.0\.1|\[::1\]|(.+\.)?localhost)$/.test(to.hostname)) headers.location = origin + to.pathname + to.search + to.hash
   }
-  if (headers['set-cookie']) headers['set-cookie'] = headers['set-cookie'].map((line) => setCookieFrom(line, target.port))
+  if (headers['set-cookie']) headers['set-cookie'] = headers['set-cookie'].flatMap((line) => setCookieFrom(line, target.port))
   return headers
 }
 
@@ -144,29 +162,36 @@ function answer(view, req, res) {
   const url = parseUrl(req.url, view.origin)
   if (!url) return say(res, 400, 'Diese Adresse ist ungültig.')
   if (url.pathname === ENTER) {
-    const device = redeem(url.searchParams.get('karte'))
+    const device = redeem(url.searchParams.get('karte'), view.port)
     if (!device) return say(res, 403, 'Dieser Link gilt nur einmal und ist abgelaufen. Bitte in devhub noch einmal öffnen.')
     res.writeHead(303, {
       location: localPath(url.searchParams.get('zu')),
-      'set-cookie': `${COOKIE}=${passOf(device)}; Path=/; Max-Age=${COOKIE_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
+      'set-cookie': `${cookieOf(view.port)}=${passOf(device, view.port)}; Path=/; Max-Age=${COOKIE_SECONDS}; HttpOnly; Secure; SameSite=Lax`,
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer'
     })
     return res.end()
   }
-  if (!allowed(req)) {
+  if (!allowed(req, view.port)) {
     const { app } = loadRemote()
     const page = req.method === 'GET' && (req.headers['sec-fetch-mode'] ?? 'navigate') === 'navigate'
     if (!app || !page) return say(res, 401, 'Nur für Geräte, die mit devhub gekoppelt sind.')
     res.writeHead(302, { location: `${app}/ansehen?${new URLSearchParams({ port: String(view.port), pfad: url.pathname + url.search })}`, 'cache-control': 'no-store' })
     return res.end()
   }
-  if (view.handle) return view.handle(req, res, url, view.origin)
+  if (view.handle) return view.handle(req, res, url, view.origin, () => allowed(req, view.port))
+  watchAccess(req, view.port, res)
   const { target } = view
   const upstream = http.request({ host: 'localhost', port: target.port, method: req.method, path: url.pathname + url.search, headers: requestHeaders(req, view) }, (from) => {
-    res.writeHead(from.statusCode, responseHeaders(from, view))
-    from.pipe(res)
     from.on('error', () => res.destroy())
+    try {
+      res.writeHead(from.statusCode, responseHeaders(from, view))
+    } catch {
+      // http2 lehnt manches ab, was http/1 erlaubt, etwa Status über 599.
+      from.destroy()
+      return res.headersSent ? res.destroy() : say(res, 502, 'Der Server hat etwas geantwortet, das sich nicht weiterreichen lässt.')
+    }
+    from.pipe(res)
   })
   upstream.on('error', () => (res.headersSent ? res.destroy() : say(res, 502, 'Der Server antwortet nicht. Vielleicht startet er gerade neu.')))
   res.on('close', () => upstream.destroy())
@@ -176,7 +201,8 @@ function answer(view, req, res) {
 /** WebSockets (Hot Reload). Der Browser prüft hier keine Herkunft, deshalb geschieht es an dieser Stelle. */
 function upgrade(view, req, socket, head) {
   socket.on('error', () => socket.destroy())
-  if (view.handle || !allowed(req) || req.headers.origin !== view.origin) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+  if (view.handle || !allowed(req, view.port) || req.headers.origin !== view.origin) return socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+  watchAccess(req, view.port, socket)
   const headers = { ...requestHeaders(req, view), connection: 'Upgrade', upgrade: req.headers.upgrade }
   const upstream = http.request({ host: 'localhost', port: view.target.port, path: req.url, headers })
   upstream.on('error', () => socket.destroy())
@@ -197,8 +223,22 @@ function upgrade(view, req, socket, head) {
 /** `target`: { port, host, origin } des Dev-Servers, `origin`: die Adresse fürs Handy. `handle`: devhub antwortet selbst. */
 export function createView({ port, origin, target, key, cert }) {
   const view = { port, origin, target, handle: target.handle }
-  const server = http2.createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => answer(view, req, res))
-  server.on('upgrade', (req, socket, head) => upgrade(view, req, socket, head))
+  const server = http2.createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => {
+    // Was ein Dev-Server oder ein Browser schickt, darf devhub nicht beenden.
+    try {
+      answer(view, req, res)
+    } catch (err) {
+      console.error(`${timestamp()} devhub  Ansehen ${target.host}: ${err.message}`)
+      res.destroy()
+    }
+  })
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      upgrade(view, req, socket, head)
+    } catch {
+      socket.destroy()
+    }
+  })
   server.on('sessionError', () => {})
   const sockets = new Set()
   server.on('secureConnection', (socket) => {
@@ -294,9 +334,11 @@ export function keepViews({ overview, address, own = () => [], certificate = tai
   }
   safe()
   const timer = setInterval(safe, everyMs)
+  const access = setInterval(closeForbidden, Math.min(1000, everyMs))
   return () => {
     stopped = true
     clearInterval(timer)
+    clearInterval(access)
     closeAll()
   }
 }
